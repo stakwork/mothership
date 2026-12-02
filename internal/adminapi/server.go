@@ -31,6 +31,8 @@ import (
 	"github.com/stakwork/mothership/internal/trust"
 )
 
+const adminWriteTimeout = 90 * time.Second
+
 var (
 	startOnce sync.Once
 	srv       *http.Server
@@ -124,13 +126,17 @@ func start() {
 		graph:             graph,
 	})
 
+	// WriteTimeout must exceed a cold 30d/90d rollup walk (the SPA waits
+	// 30s and Stadeum waits 60s while logWindowCache fills on a detached
+	// context). Keeping it well above logstoreTimeout avoids cutting off
+	// healthy slow walks as 502s at the wrapper.
 	addr := env.PluginAddr()
 	srv = &http.Server{
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      adminWriteTimeout,
 		IdleTimeout:       30 * time.Second,
 	}
 
