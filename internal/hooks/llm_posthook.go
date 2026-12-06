@@ -18,8 +18,10 @@ import (
 // final chunk instead, so streaming accounting lives in StreamChunk
 // and this function skips it (see the request-type gate below).
 //
-// Phase-6 accounting: when a verified macaroon stamped claims on the
-// context, every completed call feeds the Redis accumulators
+// Every completed call is counted into the usage rollups
+// (internal/stats), macaroon or not. Phase-6 accounting: when a
+// verified macaroon stamped claims on the context, it also feeds the
+// Redis accumulators
 // (cost:run / steps:run / cost:agent / tools:run) through
 // auth.ApplyToLLMPost. An errored call accounts cost=0 but still
 // counts the step — the run burned a call slot even if the provider
@@ -53,24 +55,21 @@ func LLMPost(
 		totalTokens = call.usage.TotalTokens
 	}
 
-	// Phase-6 accumulator writes. Streaming requests are accounted
-	// on their final usage-bearing chunk (StreamChunk), not here —
-	// this firing has no usage yet. MarkAccounted keeps the two
-	// sites from ever both counting the same call.
+	// Accounting (account: rollups always, accumulators and tlog when
+	// a macaroon verified). Streaming requests are accounted on their
+	// final usage-bearing chunk (StreamChunk), not here — this firing
+	// has no usage yet. MarkAccounted keeps the two sites from ever
+	// both counting the same call.
 	costUSD := 0.0
-	if claims := pluginctx.VerifiedClaims(ctx); claims != nil {
-		switch {
-		case hadErr:
-			if pluginctx.MarkAccounted(ctx) {
-				auth.ApplyToLLMPost(claims, 0, nil)
-				appendTlogLeaf(ctx, claims, call, 0, tlog.StatusError)
-			}
-		case hadResp && !isStreamRequest(resp):
-			if pluginctx.MarkAccounted(ctx) {
-				costUSD = callCost(ctx, call, dims)
-				auth.ApplyToLLMPost(claims, costUSD, call.tools)
-				appendTlogLeaf(ctx, claims, call, costUSD, tlog.StatusOK)
-			}
+	switch {
+	case hadErr:
+		if pluginctx.MarkAccounted(ctx) {
+			account(ctx, errorCallUsage(call, &bifrostErr.ExtraFields), 0, tlog.StatusError)
+		}
+	case hadResp && !isStreamRequest(resp):
+		if pluginctx.MarkAccounted(ctx) {
+			costUSD = callCost(ctx, call, dims)
+			account(ctx, call, costUSD, tlog.StatusOK)
 		}
 	}
 

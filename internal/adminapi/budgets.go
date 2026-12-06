@@ -12,6 +12,7 @@ import (
 	"github.com/stakwork/mothership/internal/duration"
 	"github.com/stakwork/mothership/internal/pluginlog"
 	"github.com/stakwork/mothership/internal/redisclient"
+	"github.com/stakwork/mothership/internal/stats"
 )
 
 // Spend-source selection
@@ -75,10 +76,11 @@ type AgentBudgetResponse struct {
 type budgetHandlers struct {
 	redis    *redis.Client
 	logstore *logstoreClient
+	stats    func() *stats.Store // usage rollups, read before the logs
 }
 
 func newBudgetHandlers(logs *logstoreClient) *budgetHandlers {
-	return &budgetHandlers{redis: redisclient.Client(), logstore: logs}
+	return &budgetHandlers{redis: redisclient.Client(), logstore: logs, stats: stats.Default}
 }
 
 // budget handles GET /_plugin/agents/:name/budget.
@@ -193,8 +195,9 @@ func (h *budgetHandlers) readSpentFromRedis(
 	return val, true
 }
 
-// readSpentFromLogs sums `cost` from every logs.db row in the bucket
-// window that carries metadata.agent-name = <name>. Pre-phase-6
+// readSpentFromLogs sums the cost of every call in the bucket window
+// that carries metadata.agent-name = <name>: from the usage rollups
+// when they hold the window, else from logs.db rows. Pre-phase-6
 // fallback path so the dashboard renders real numbers today; once
 // phase 6's PostLLMHook fills the Redis bucket this branch never
 // fires.
@@ -204,13 +207,25 @@ func (h *budgetHandlers) readSpentFromRedis(
 func (h *budgetHandlers) readSpentFromLogs(
 	ctx context.Context, name string, start, end time.Time,
 ) float64 {
+	filter := map[string]string{"agent-name": name}
+	rows, ok, err := usageReader{stats: h.stats}.fromRollups(ctx, usageQuery{start: start, end: end, filter: filter})
+	if err != nil {
+		pluginlog.Warnf("adminapi: budget rollups agent=%s: %v", name, err)
+	}
+	if ok {
+		var total float64
+		for _, u := range rows {
+			total += u.cost
+		}
+		return total
+	}
 	if h.logstore == nil {
 		return 0
 	}
 	logs, err := h.logstore.searchAll(ctx, searchOpts{
 		StartTime: &start,
 		EndTime:   &end,
-		Metadata:  map[string]string{"agent-name": name},
+		Metadata:  filter,
 	}, 1000, 50_000)
 	if err != nil {
 		pluginlog.Warnf("adminapi: budget log fallback agent=%s: %v", name, err)

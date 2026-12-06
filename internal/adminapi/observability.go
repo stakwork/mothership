@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stakwork/mothership/internal/duration"
 	"github.com/stakwork/mothership/internal/pluginlog"
+	"github.com/stakwork/mothership/internal/stats"
 )
 
 // ─── public response shapes (consumed by the SPA & by tygo) ──────────
@@ -211,10 +213,20 @@ type CallDetailResponse struct {
 // per-handler funcs below.
 type observabilityHandlers struct {
 	logs *logstoreClient
+	// stats is the usage rollup store the spend and histogram
+	// endpoints read first (usage.go); nil, or returning nil, reads
+	// the logs.
+	stats func() *stats.Store
 }
 
 func newObservabilityHandlers(c *logstoreClient) *observabilityHandlers {
-	return &observabilityHandlers{logs: c}
+	return &observabilityHandlers{logs: c, stats: stats.Default}
+}
+
+// usage reads the rows a spend or histogram endpoint sums: from the
+// rollups when they hold the window, else from the logs (usage.go).
+func (h *observabilityHandlers) usage(ctx context.Context, q usageQuery) ([]usageRow, error) {
+	return usageReader{logs: h.logs, stats: h.stats}.usage(ctx, q)
 }
 
 // ─── /_plugin/spend/by-agent ─────────────────────────────────────────
@@ -225,16 +237,13 @@ func newObservabilityHandlers(c *logstoreClient) *observabilityHandlers {
 // team_id / customer_id / user_id / business_unit_id). agent-name
 // lives in metadata, so we can't ask Bifrost to group by it.
 //
-// Instead we page through /api/logs with no metadata filter (just
-// the time window), then bucket+sum in Go by `metadata.agent-name`.
-// This is the approach the user confirmed during phase-8 planning —
-// see plans/phases/phase-8-observability-dashboard.md §"Architecture".
-//
-// Practical bounds: phase 8 caps the read at 200k rows (see
-// logstoreClient.searchAll). A workspace doing >200k LLM calls in a
-// 30-day window will see results that under-count the oldest slice
-// — at which point per-agent aggregations want to be moved to a
-// materialised view, which is a phase-9+ concern.
+// The plugin keeps its own rollups instead (internal/stats): every
+// call is summed into minute / hour / day buckets by (agent, user,
+// provider, model) as it finishes, and h.usage reads those. Until the
+// first-boot backfill reaches a window's start, or for a filter the
+// rollups don't keep, h.usage pages the window out of /api/logs and
+// the handler sums the rows in Go, as before (200k-row ceiling, see
+// logstoreClient.searchAll).
 func (h *observabilityHandlers) spendByAgent(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -249,33 +258,27 @@ func (h *observabilityHandlers) spendByAgent(w http.ResponseWriter, r *http.Requ
 	// calls — used by the People > UserDetail page to render
 	// "which agents did this person use?". Without the filter the
 	// handler returns the same swarm-wide rollup it always did.
-	logs, err := h.logs.windowLogs(r.Context(), searchOpts{
-		StartTime: &start,
-		EndTime:   &end,
-		Metadata:  metadataFilterFromQuery(r),
+	rows, err := h.usage(r.Context(), usageQuery{
+		start:  start,
+		end:    end,
+		filter: metadataFilterFromQuery(r),
+		dims:   []string{"agent-name"},
 	})
 	if err != nil {
 		writeUpstreamError(w, err, "spend.by_agent")
 		return
 	}
 
-	type agg struct {
-		cost   float64
-		tokens int64
-		count  int64
-	}
-	by := map[string]*agg{}
-	for _, l := range logs {
-		name := l.Metadata["agent-name"]
+	by := map[string]*usageTotals{}
+	for _, u := range rows {
+		name := u.agent
 		if name == "" {
 			continue // unattributed call; surface separately in phase 9 if needed
 		}
 		if _, ok := by[name]; !ok {
-			by[name] = &agg{}
+			by[name] = &usageTotals{}
 		}
-		by[name].cost += l.Cost
-		by[name].tokens += l.tokens()
-		by[name].count++
+		by[name].add(u)
 	}
 
 	out := SpendByAgentResponse{
@@ -287,7 +290,7 @@ func (h *observabilityHandlers) spendByAgent(w http.ResponseWriter, r *http.Requ
 			AgentName:    name,
 			TotalCost:    a.cost,
 			TotalTokens:  a.tokens,
-			RequestCount: a.count,
+			RequestCount: a.requests,
 		})
 	}
 	sort.Slice(out.Results, func(i, j int) bool {
@@ -330,33 +333,27 @@ func (h *observabilityHandlers) spendByUser(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	logs, err := h.logs.windowLogs(r.Context(), searchOpts{
-		StartTime: &start,
-		EndTime:   &end,
-		Metadata:  metadataFilterFromQuery(r),
+	rows, err := h.usage(r.Context(), usageQuery{
+		start:  start,
+		end:    end,
+		filter: metadataFilterFromQuery(r),
+		dims:   []string{"user-id"},
 	})
 	if err != nil {
 		writeUpstreamError(w, err, "spend.by_user")
 		return
 	}
 
-	type agg struct {
-		cost   float64
-		tokens int64
-		count  int64
-	}
-	by := map[string]*agg{}
-	for _, l := range logs {
-		uid := l.Metadata["user-id"]
+	by := map[string]*usageTotals{}
+	for _, u := range rows {
+		uid := u.user
 		if uid == "" {
 			continue
 		}
 		if _, ok := by[uid]; !ok {
-			by[uid] = &agg{}
+			by[uid] = &usageTotals{}
 		}
-		by[uid].cost += l.Cost
-		by[uid].tokens += l.tokens()
-		by[uid].count++
+		by[uid].add(u)
 	}
 
 	out := SpendByUserResponse{
@@ -369,7 +366,7 @@ func (h *observabilityHandlers) spendByUser(w http.ResponseWriter, r *http.Reque
 			UserName:     uid, // see plans note: user_id == user_name in v2
 			TotalCost:    a.cost,
 			TotalTokens:  a.tokens,
-			RequestCount: a.count,
+			RequestCount: a.requests,
 		})
 	}
 	sort.Slice(out.Results, func(i, j int) bool {
@@ -399,10 +396,11 @@ func (h *observabilityHandlers) spendByAgentUser(w http.ResponseWriter, r *http.
 		return
 	}
 
-	logs, err := h.logs.windowLogs(r.Context(), searchOpts{
-		StartTime: &start,
-		EndTime:   &end,
-		Metadata:  metadataFilterFromQuery(r),
+	rows, err := h.usage(r.Context(), usageQuery{
+		start:  start,
+		end:    end,
+		filter: metadataFilterFromQuery(r),
+		dims:   []string{"agent-name", "user-id", "provider"},
 	})
 	if err != nil {
 		writeUpstreamError(w, err, "spend.by_agent_user")
@@ -413,9 +411,8 @@ func (h *observabilityHandlers) spendByAgentUser(w http.ResponseWriter, r *http.
 	// avoids allocating a struct-keyed map (and any collision
 	// concern — \x00 is the one byte we know never appears in a
 	// metadata value). `byProvider` is a sub-bucket keyed on the
-	// log row's `provider` column (anthropic/openai/...), so the
-	// per-pair breakdown comes out of the same single pass — no
-	// extra Bifrost calls.
+	// row's provider (anthropic/openai/...), so the per-pair
+	// breakdown comes out of the same single pass — no extra reads.
 	type providerAgg struct {
 		cost  float64
 		count int64
@@ -429,9 +426,9 @@ func (h *observabilityHandlers) spendByAgentUser(w http.ResponseWriter, r *http.
 		byProvider map[string]*providerAgg
 	}
 	by := map[string]*agg{}
-	for _, l := range logs {
-		name := l.Metadata["agent-name"]
-		uid := l.Metadata["user-id"]
+	for _, u := range rows {
+		name := u.agent
+		uid := u.user
 		if name == "" || uid == "" {
 			continue
 		}
@@ -445,14 +442,14 @@ func (h *observabilityHandlers) spendByAgentUser(w http.ResponseWriter, r *http.
 			}
 			by[k] = a
 		}
-		a.cost += l.Cost
-		a.tokens += l.tokens()
-		a.count++
-		// Provider is recorded on every Bifrost log row; unattributed
-		// rows would skip the loop above before reaching here.
+		a.cost += u.cost
+		a.tokens += u.tokens
+		a.count += u.requests
+		// Provider is recorded on every call; unattributed rows
+		// would skip the loop above before reaching here.
 		// Defensive: fall back to "unknown" so a missing provider
 		// can't silently drop request counts from the breakdown.
-		prov := l.Provider
+		prov := u.provider
 		if prov == "" {
 			prov = "unknown"
 		}
@@ -461,8 +458,8 @@ func (h *observabilityHandlers) spendByAgentUser(w http.ResponseWriter, r *http.
 			pa = &providerAgg{}
 			a.byProvider[prov] = pa
 		}
-		pa.cost += l.Cost
-		pa.count++
+		pa.cost += u.cost
+		pa.count += u.requests
 	}
 
 	out := SpendByAgentUserResponse{
@@ -534,10 +531,12 @@ func (h *observabilityHandlers) histogramCost(w http.ResponseWriter, r *http.Req
 	// dim value. Used by UserDetail / AgentDetail pages so the
 	// chart shows only this person/agent's contribution rather
 	// than all activity sliced by dimension.
-	logs, err := h.logs.windowLogs(r.Context(), searchOpts{
-		StartTime: &start,
-		EndTime:   &end,
-		Metadata:  metadataFilterFromQuery(r),
+	rows, err := h.usage(r.Context(), usageQuery{
+		start:  start,
+		end:    end,
+		bucket: bucket,
+		filter: metadataFilterFromQuery(r),
+		dims:   []string{dimension},
 	})
 	if err != nil {
 		writeUpstreamError(w, err, "histogram.cost")
@@ -549,20 +548,16 @@ func (h *observabilityHandlers) histogramCost(w http.ResponseWriter, r *http.Req
 	bucketSec := int64(bucket.Seconds())
 	// series[dim][bucketStart] = cost
 	series := map[string]map[int64]float64{}
-	for _, l := range logs {
-		dim := dimensionValue(l, dimension)
-		if dim == "" {
+	for _, u := range rows {
+		dim := u.dim(dimension)
+		if dim == "" || u.ts.IsZero() {
 			continue
 		}
-		ts, err := time.Parse(time.RFC3339Nano, l.Timestamp)
-		if err != nil {
-			continue
-		}
-		b := (ts.Unix() / bucketSec) * bucketSec
+		b := (u.ts.Unix() / bucketSec) * bucketSec
 		if _, ok := series[dim]; !ok {
 			series[dim] = map[int64]float64{}
 		}
-		series[dim][b] += l.Cost
+		series[dim][b] += u.cost
 	}
 
 	// Materialise. Empty buckets are omitted (the chart renders

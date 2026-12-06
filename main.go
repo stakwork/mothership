@@ -30,6 +30,7 @@ import (
 	"github.com/stakwork/mothership/internal/pluginlog"
 	"github.com/stakwork/mothership/internal/pricing"
 	"github.com/stakwork/mothership/internal/redisclient"
+	"github.com/stakwork/mothership/internal/stats"
 	"github.com/stakwork/mothership/internal/tlog"
 	"github.com/stakwork/mothership/internal/trust"
 )
@@ -69,7 +70,12 @@ const PluginName = "stakgraph-gateway"
 //     the witness alerts on staleness, which beats dropping the
 //     whole plugin and serving inference ungoverned. See
 //     plans/phases/phase-12-transparency-log.md.
-//  7. adminapi.Start — boots the loopback HTTP server.
+//  7. stats.Init — opens the usage rollups at BIFROST_PLUGIN_STATS_PATH,
+//     which the hooks record every call to and the dashboard's spend
+//     and histogram endpoints read. Never fatal: without it calls are
+//     not rolled up and those endpoints read Bifrost's logs, as before.
+//  8. adminapi.Start — boots the loopback HTTP server, and backfills
+//     the rollups from Bifrost's logs on first boot.
 func Init(config any) error {
 	pluginlog.Init(PluginName, config)
 
@@ -118,6 +124,9 @@ func Init(config any) error {
 		pluginlog.Errf("tlog: %v — transparency log DISABLED: no leaves will be appended and /_plugin/tlog/sth will 503", err)
 	}
 
+	if err := stats.Init(env.StatsPathValue()); err != nil {
+		pluginlog.Errf("stats: %v — usage rollups DISABLED: the spend endpoints read the logs", err)
+	}
 	return adminapi.Start()
 }
 
@@ -131,6 +140,9 @@ func GetName() string { return PluginName }
 // abrupt process exit; then stop the admin server.
 func Cleanup() error {
 	pricing.Stop()
+	if err := stats.Close(); err != nil {
+		pluginlog.Warnf("stats: close: %v", err)
+	}
 	if err := tlog.Close(); err != nil {
 		pluginlog.Warnf("tlog: close: %v", err)
 	}

@@ -3,7 +3,6 @@ package hooks
 import (
 	"github.com/maximhq/bifrost/core/schemas"
 
-	"github.com/stakwork/mothership/internal/auth"
 	"github.com/stakwork/mothership/internal/pluginctx"
 	"github.com/stakwork/mothership/internal/pluginlog"
 	"github.com/stakwork/mothership/internal/tlog"
@@ -11,9 +10,10 @@ import (
 
 // StreamChunk is the body of HTTPTransportStreamChunkHook. It fires
 // once per streamed chunk. PostLLMHook does NOT carry usage for
-// streaming responses, so phase-6 cost accounting for streams lives
-// here. Which chunk carries the usage depends on the request type —
-// see streamCallUsage. MarkAccounted guards the "provider emits
+// streaming responses, so accounting for streams (the usage rollups,
+// and the phase-6 accumulators when a macaroon verified) lives here.
+// Which chunk carries the usage depends on the request type — see
+// streamCallUsage. MarkAccounted guards the "provider emits
 // usage on more than one chunk" case — first accountable chunk
 // wins, and a second one is ignored rather than double-counted.
 //
@@ -36,8 +36,6 @@ func StreamChunk(
 	if chunk == nil {
 		return chunk, nil
 	}
-	claims := pluginctx.VerifiedClaims(ctx)
-
 	if chunk.BifrostError != nil {
 		dims := pluginctx.Dims(ctx)
 		pluginlog.Logf(
@@ -50,15 +48,14 @@ func StreamChunk(
 		// A stream that died still burned a call slot: count the
 		// step with zero cost (any partial usage was never
 		// delivered on a final chunk).
-		if claims != nil && pluginctx.MarkAccounted(ctx) {
-			auth.ApplyToLLMPost(claims, 0, nil)
-			appendTlogLeaf(ctx, claims, callUsage{}, 0, tlog.StatusError)
+		if pluginctx.MarkAccounted(ctx) {
+			account(ctx, errorCallUsage(callUsage{}, &chunk.BifrostError.ExtraFields), 0, tlog.StatusError)
 		}
 		return chunk, nil
 	}
 
 	call := streamCallUsage(chunk)
-	if claims == nil || call.usage == nil {
+	if call.usage == nil {
 		return chunk, nil
 	}
 	// A text chunk without tokens carries nothing to bill. An image's
@@ -73,8 +70,7 @@ func StreamChunk(
 
 	dims := pluginctx.Dims(ctx)
 	costUSD := callCost(ctx, call, dims)
-	auth.ApplyToLLMPost(claims, costUSD, call.tools)
-	appendTlogLeaf(ctx, claims, call, costUSD, tlog.StatusOK)
+	account(ctx, call, costUSD, tlog.StatusOK)
 	tokens := tokensOf(call.usage)
 	pluginlog.Logf(
 		"StreamChunk accounted run_id=%s agent=%s prompt_tokens=%d completion_tokens=%d total_tokens=%d cache_read=%d cache_write=%d cost_usd=%.6f",

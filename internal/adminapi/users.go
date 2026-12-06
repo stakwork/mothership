@@ -149,16 +149,31 @@ func (h *observabilityHandlers) userDetail(w http.ResponseWriter, r *http.Reques
 
 // userSpend handles `GET /_plugin/users/:user_id/spend`. Filters on
 // metadata.user-id, not Bifrost's customer_id column — see the
-// source-of-truth note on spendByUser.
+// source-of-truth note on spendByUser. Read from the usage rollups when
+// they hold the window (usage.go), else from Bifrost's search stats.
 func (h *observabilityHandlers) userSpend(w http.ResponseWriter, r *http.Request, userID string) {
 	window, start, end, ok := parseWindow(w, r)
 	if !ok {
 		return
 	}
+	filter := map[string]string{"user-id": userID}
+	if t, ok, err := h.rollupTotals(r.Context(), start, end, filter); err != nil {
+		writeUpstreamError(w, err, "users.spend")
+		return
+	} else if ok {
+		writeJSON(w, http.StatusOK, UserSpendResponse{
+			UserID:       userID,
+			Window:       window,
+			TotalCost:    t.cost,
+			TotalTokens:  t.tokens,
+			RequestCount: t.requests,
+		})
+		return
+	}
 	res, err := h.logs.search(r.Context(), searchOpts{
 		StartTime: &start,
 		EndTime:   &end,
-		Metadata:  map[string]string{"user-id": userID},
+		Metadata:  filter,
 		Limit:     1,
 	})
 	if err != nil {

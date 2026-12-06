@@ -34,6 +34,8 @@ import (
 var (
 	startOnce sync.Once
 	srv       *http.Server
+	// stopBackfill cancels the usage-rollup backfill (statsbackfill.go).
+	stopBackfill context.CancelFunc
 
 	// registry is the trust registry handed in by main.Init via
 	// SetTrustRegistry. Stored at package scope so Start() can pick
@@ -70,6 +72,9 @@ func Start() error {
 // Stop shuts the server down with a short grace period. Safe to call
 // even if Start was never called or skipped.
 func Stop() error {
+	if stopBackfill != nil {
+		stopBackfill()
+	}
 	if srv == nil {
 		return nil
 	}
@@ -113,6 +118,14 @@ func start() {
 		pluginlog.Warnf("adminapi: agent catalog disabled (neo4j not configured); catalog endpoints will 503")
 	}
 
+	logs := newLogstoreClient(adminUser, adminPass)
+
+	// Fill the usage rollups with the calls made before they existed
+	// (first boot only; a restart resumes, a finished one returns).
+	ctx, cancel := context.WithCancel(context.Background())
+	stopBackfill = cancel
+	go runStatsBackfill(ctx, logs)
+
 	mux := http.NewServeMux()
 	registerRoutes(mux, routeDeps{
 		adminUser:         adminUser,
@@ -120,7 +133,7 @@ func start() {
 		provisioningToken: token,
 		trust:             registry,
 		sessions:          store,
-		logstore:          newLogstoreClient(adminUser, adminPass),
+		logstore:          logs,
 		graph:             graph,
 	})
 
