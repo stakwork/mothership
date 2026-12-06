@@ -792,6 +792,10 @@ export interface AgentSpendResponse {
 }
 
 //////////
+// source: statsbackfill.go
+
+
+//////////
 // source: tickets.go
 
 /**
@@ -861,6 +865,10 @@ export interface TlogUnavailableResponse {
 
 //////////
 // source: trust.go
+
+
+//////////
+// source: usage.go
 
 
 //////////
