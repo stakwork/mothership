@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"sort"
 	"testing"
 	"time"
 )
@@ -102,5 +103,45 @@ func TestPlan_ChartBucketLimitsResolutions(t *testing.T) {
 	}
 	if _, ok := plan(now.Add(-24*time.Hour), now, now, 300); !ok {
 		t.Fatal("5m buckets over 24h must be answerable")
+	}
+}
+
+func TestPlan_AnswersAtEveryMinuteOfTheDay(t *testing.T) {
+	// parseWindow ends a window now, so its start falls at any minute of
+	// the day. A start in the last hour before midnight UTC used to fall
+	// through to minute buckets, which are gone after 48 h, so 7d and 30d
+	// went back to the logs for that hour every day.
+	day := time.Date(2026, 12, 6, 0, 0, 17, 0, time.UTC)
+	for _, w := range []struct {
+		window time.Duration
+		bucket int64
+	}{
+		// The UI's windows with their chart buckets (chartBucket), then
+		// the totals.
+		{time.Hour, 300}, {24 * time.Hour, 3600}, {7 * 24 * time.Hour, 21600}, {30 * 24 * time.Hour, 86400},
+		{time.Hour, 0}, {24 * time.Hour, 0}, {7 * 24 * time.Hour, 0}, {30 * 24 * time.Hour, 0},
+	} {
+		for m := 0; m < 24*60; m++ {
+			now := day.Add(time.Duration(m) * time.Minute)
+			start := now.Add(-w.window)
+			segs, ok := plan(start, now, now, w.bucket)
+			if !ok {
+				t.Fatalf("%s window, %ds bucket, ending %s: not ok", w.window, w.bucket, now.Format("15:04:05"))
+			}
+			// Back to back, each bucket once, from at most an hour
+			// before the start through the end.
+			sort.Slice(segs, func(i, j int) bool { return segs[i].from < segs[j].from })
+			for i := 1; i < len(segs); i++ {
+				if segs[i].from != segs[i-1].to {
+					t.Fatalf("%s window ending %s: gap or overlap in %v", w.window, now.Format("15:04:05"), segs)
+				}
+			}
+			if from := segs[0].from; from > start.Unix() || from < floor(start.Unix(), 3600) {
+				t.Fatalf("%s window ending %s: starts at %s", w.window, now.Format("15:04:05"), time.Unix(from, 0).UTC())
+			}
+			if to := segs[len(segs)-1].to; to != now.Unix()+1 {
+				t.Fatalf("%s window ending %s: ends at %s", w.window, now.Format("15:04:05"), time.Unix(to, 0).UTC())
+			}
+		}
 	}
 }

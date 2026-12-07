@@ -67,6 +67,13 @@ func plan(start, end, now time.Time, maxRes int64) (segs []segment, ok bool) {
 		}
 		a, b := ceil(lo, r.seconds), floor(hi, r.seconds)
 		if a >= b {
+			// The tail of one bucket (a coarser segment's left edge,
+			// shorter than this resolution) that finer buckets no
+			// longer keep: take this bucket whole, as below.
+			if a == hi && keeps(r, floor(lo, r.seconds)) && !keeps(tiers[i+1], floor(lo, tiers[i+1].seconds)) {
+				segs = append(segs, segment{r.seconds, floor(lo, r.seconds), hi})
+				return
+			}
 			walk(lo, hi, i+1)
 			return
 		}
