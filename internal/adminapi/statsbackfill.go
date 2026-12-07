@@ -34,8 +34,19 @@ func (s logsSource) Oldest(ctx context.Context) (time.Time, bool, error) {
 // only stops a runaway walk.
 const backfillMaxRows = 10_000_000
 
+// backfillPageSize and backfillTimeout size the backfill's reads. A log
+// row carries the call's messages, so a page is megabytes: on one box a
+// 1000-row page was 11 MB and took 2.5 s warm, heavier pages passed the
+// dashboard's 5 s cap (logstoreTimeout), and the day restarted every
+// 30 s without end. Nobody waits on the backfill, so it reads small
+// pages and gives each one a minute.
+const (
+	backfillPageSize = 200
+	backfillTimeout  = time.Minute
+)
+
 func (s logsSource) Events(ctx context.Context, from, to, until time.Time) ([]stats.Event, error) {
-	logs, err := s.c.searchAll(ctx, searchOpts{StartTime: &from, EndTime: &to}, windowPageSize, backfillMaxRows)
+	logs, err := s.c.searchAll(ctx, searchOpts{StartTime: &from, EndTime: &to}, backfillPageSize, backfillMaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -94,8 +105,9 @@ func runStatsBackfill(ctx context.Context, c *logstoreClient) {
 	if c == nil || stats.Default() == nil {
 		return
 	}
+	src := logsSource{c.withTimeout(backfillTimeout)}
 	for {
-		err := stats.Backfill(ctx, logsSource{c})
+		err := stats.Backfill(ctx, src)
 		if err == nil {
 			pluginlog.Logf("stats: backfill complete")
 			return
