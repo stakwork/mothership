@@ -51,6 +51,7 @@ mothership/
 │   ├── pluginctx/     # typed wrappers around BifrostContext (dims, timing, request-id)
 │   ├── hooks/         # bodies of every plugin entry point, one file per hook
 │   ├── sessions/      # Redis-backed browser session store (phase 8)
+│   ├── stats/         # usage + $ rollups (minute/hour/day, SQLite) the spend endpoints read
 │   ├── adminapi/      # /_plugin/* HTTP server (auth, credentials, health, observability, UI)
 │   │   └── ui/        # Preact + Vite admin dashboard, //go:embed'd at compile time
 │   ├── ratelimit/     # (stub) per-(agent|user|session) rate limits — coming soon
@@ -373,6 +374,35 @@ OpenRouter's key. Call it as `openrouter-images/<model>` on
 - **Access:** a virtual key reaches the provider only when it lists
   `openrouter-images` among its providers.
 
+## Usage and cost rollups
+
+Every finished call, macaroon or not, is summed into per-minute, per-hour
+and per-day buckets of requests, errors, dollars and tokens, by agent,
+user, provider and model (`internal/stats`, written from `PostLLMHook` and
+the accounting stream chunk). They live in a SQLite file the plugin owns,
+`/app/data/stats.db` (`BIFROST_PLUGIN_STATS_PATH`). The same calls are
+also summed per run id (`run_usage`, with each run's first and last call).
+The dashboard's spend and histogram endpoints, an agent's runs
+(`/_plugin/agents/:name/runs`) and a user's page (`/_plugin/users/:id`)
+read them, so a 30-day window costs a few thousand rows instead of a walk
+over every call (and is no longer cut off at 200k rows). Minutes are kept
+48 hours, hours 400 days, days forever.
+
+On first boot the plugin backfills them from Bifrost's logs, newest day
+first, through `/api/logs`; a restart resumes. Until the backfill reaches
+a window's start, and for what the rollups don't keep (session ids, a
+`run_id` or `session_id` filter on the spend endpoints, latency
+percentiles, one run's calls), the endpoints read the logs as before.
+Deleting `stats.db` is safe: the next boot backfills it again.
+
+The UI's cost chart uses 5-minute bars for 1h, hourly for 24h, 6-hour for
+7d and daily for 30d. Each page fetches its other windows in the
+background after it paints, so the window picker switches from the cache.
+
+Costs are the plugin's own (provider-reported cost, then `model_pricing`,
+the runtime table and the datasheet: the numbers budgets enforce); the
+backfilled history carries Bifrost's logged cost.
+
 ## Log payloads in S3
 
 Bifrost keeps every call's full payload (input history, output, params,
@@ -623,7 +653,10 @@ cd auth/ts && npm install && node --import tsx ../../scripts/anthropic-federatio
 `BIFROST_VERSION` (Makefile, Dockerfile), the `core` version and the
 `mcp-go` replace in `go.mod`, and `GO_VERSION` move together: the plugin
 loader refuses a `.so` built from different sources or a different Go than
-bifrost-http. Take all three from `transports/go.mod` at the new tag.
+bifrost-http. Take all three from `transports/go.mod` at the new tag, and
+the `go-redis` and `go-sqlite3` versions with them (`transports/go.mod`,
+`framework/go.mod`): the plugin links both, so each must be the version
+bifrost-http links.
 
 **Back up the data volume first.** Bifrost migrates `config.db` and
 `logs.db` on the first boot of a new version, and several migrations

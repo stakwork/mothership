@@ -208,6 +208,9 @@ func (f *fakeBifrost) serveLogs(w http.ResponseWriter, r *http.Request) {
 	// Newest first, as Bifrost's default sort (and the walker's keyset
 	// paging) expects.
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Timestamp > rows[j].Timestamp })
+	if q.Get("order") == "asc" {
+		sort.SliceStable(rows, func(i, j int) bool { return rows[i].Timestamp < rows[j].Timestamp })
+	}
 	total := int64(len(rows))
 
 	// Paginate.

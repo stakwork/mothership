@@ -12,7 +12,9 @@ import (
 // ?dimension=, optional ?user_id= / ?agent_name= scoping, epoch-
 // aligned buckets, empty buckets omitted, series sorted heaviest
 // first. Bifrost's own /api/logs/histogram/*/by-dimension can't group
-// by metadata columns, so these bucket in Go like cost does.
+// by metadata columns, so these bucket in Go like cost does. Tokens
+// read the usage rollups (usage.go); latency percentiles need every
+// call's latency, so latency reads the logs.
 
 // TokenHistogramPoint is one bucket of a per-dimension token series.
 type TokenHistogramPoint struct {
@@ -103,10 +105,12 @@ func (h *observabilityHandlers) histogramTokens(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	logs, err := h.logs.windowLogs(r.Context(), searchOpts{
-		StartTime: &start,
-		EndTime:   &end,
-		Metadata:  metadataFilterFromQuery(r),
+	rows, err := h.usage(r.Context(), usageQuery{
+		start:  start,
+		end:    end,
+		bucket: bucket,
+		filter: metadataFilterFromQuery(r),
+		dims:   []string{dimension},
 	})
 	if err != nil {
 		writeUpstreamError(w, err, "histogram.tokens")
@@ -116,15 +120,12 @@ func (h *observabilityHandlers) histogramTokens(w http.ResponseWriter, r *http.R
 	bucketSec := int64(bucket.Seconds())
 	type agg struct{ prompt, completion, total int64 }
 	series := map[string]map[int64]*agg{}
-	for _, l := range logs {
-		dim := dimensionValue(l, dimension)
-		if dim == "" || l.TokenUsage == nil {
+	for _, u := range rows {
+		dim := u.dim(dimension)
+		if dim == "" || u.ts.IsZero() || u.tokens == 0 {
 			continue
 		}
-		b, ok := bucketStart(l.Timestamp, bucketSec)
-		if !ok {
-			continue
-		}
+		b := (u.ts.Unix() / bucketSec) * bucketSec
 		if _, ok := series[dim]; !ok {
 			series[dim] = map[int64]*agg{}
 		}
@@ -133,9 +134,9 @@ func (h *observabilityHandlers) histogramTokens(w http.ResponseWriter, r *http.R
 			a = &agg{}
 			series[dim][b] = a
 		}
-		a.prompt += l.TokenUsage.PromptTokens
-		a.completion += l.TokenUsage.CompletionTokens
-		a.total += l.tokens()
+		a.prompt += u.prompt
+		a.completion += u.completion
+		a.total += u.tokens
 	}
 
 	out := HistogramTokensResponse{

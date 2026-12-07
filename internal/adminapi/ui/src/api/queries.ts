@@ -9,7 +9,9 @@ import {
   useQueries,
   useQuery,
   useQueryClient,
+  type FetchQueryOptions,
 } from "@tanstack/react-query";
+import { useEffect } from "preact/hooks";
 
 import { apiFetch, ApiCallError, getErrorMessage } from "./client";
 import type {
@@ -44,6 +46,7 @@ import type {
   Bucket,
   Dimension,
 } from "./manual";
+import { WINDOWS } from "./window";
 
 // ─── /me ─────────────────────────────────────────────────────────────
 // Fires once at boot, plus on tab refocus (Tanstack default). Cheap
@@ -58,13 +61,67 @@ export function useMe() {
   });
 }
 
+// ─── switching windows ──────────────────────────────────────────────
+//
+// A page's windowed queries (spend, the cost chart, agent runs, user
+// detail) are built by the *Query factories below, so the page can
+// also prefetch them for the windows it is not showing
+// (usePrefetchWindows). The picker then paints another window from the
+// cache at once and refreshes it behind. Until a window is cached, the
+// hooks keep the last window's numbers for the same page on screen
+// (keepWhileWindowChanges) instead of a spinner.
+
+/** How long after a page paints its own window before it fetches the
+ *  others, so its first paint never waits behind them. */
+const PREFETCH_AFTER_MS = 1_000;
+
+/** Fetches `queries(w)` for every window the picker offers but
+ *  `current`. A cached copy younger than its staleTime is not fetched
+ *  again. */
+export function usePrefetchWindows(
+  current: Window,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  queries: (w: Window) => FetchQueryOptions<any, any, any, any>[],
+  enabled = true
+) {
+  const qc = useQueryClient();
+  const others = WINDOWS.filter((w) => w !== current);
+  // The effect re-runs when what it would fetch changes, not on every
+  // render (queries is a fresh closure each time).
+  const keys = JSON.stringify(
+    others.flatMap((w) => queries(w).map((q) => q.queryKey))
+  );
+  useEffect(() => {
+    if (!enabled) return;
+    const t = setTimeout(() => {
+      for (const w of others) {
+        for (const q of queries(w)) void qc.prefetchQuery(q);
+      }
+    }, PREFETCH_AFTER_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keys, enabled]);
+}
+
+/** placeholderData that keeps the previous data while only the window
+ *  (the key positions in `windowAt`) changed: never another agent's
+ *  or user's numbers. */
+function keepWhileWindowChanges(key: readonly unknown[], windowAt: number[]) {
+  return <T,>(prev: T | undefined, prevQuery?: { queryKey: readonly unknown[] }) =>
+    prevQuery &&
+    prevQuery.queryKey.length === key.length &&
+    prevQuery.queryKey.every((p, i) => windowAt.includes(i) || p === key[i])
+      ? prev
+      : undefined;
+}
+
 // ─── /spend/by-agent ────────────────────────────────────────────────
 //
 // Polled at 30s on the dashboard's rankings tables and the Agents
 // page. Polling pauses automatically when the tab is hidden.
 
-export function useSpendByAgent(window: Window) {
-  return useQuery({
+export const spendByAgentQuery = (window: Window) =>
+  queryOptions({
     queryKey: ["spend", "by-agent", window],
     queryFn: () =>
       apiFetch<SpendByAgentResponse>(
@@ -72,6 +129,13 @@ export function useSpendByAgent(window: Window) {
       ),
     refetchInterval: 30_000,
     staleTime: 10_000,
+  });
+
+export function useSpendByAgent(window: Window) {
+  const opts = spendByAgentQuery(window);
+  return useQuery({
+    ...opts,
+    placeholderData: keepWhileWindowChanges(opts.queryKey, [2]),
   });
 }
 
@@ -81,8 +145,8 @@ export function useSpendByAgent(window: Window) {
 // round-trip replaces N parallel by-agent?user_id=… calls. 30s poll
 // mirrors the other rollups so all three feel synchronized.
 
-export function useSpendByAgentUser(window: Window) {
-  return useQuery({
+export const spendByAgentUserQuery = (window: Window) =>
+  queryOptions({
     queryKey: ["spend", "by-agent-user", window],
     queryFn: () =>
       apiFetch<SpendByAgentUserResponse>(
@@ -91,12 +155,19 @@ export function useSpendByAgentUser(window: Window) {
     refetchInterval: 30_000,
     staleTime: 10_000,
   });
+
+export function useSpendByAgentUser(window: Window) {
+  const opts = spendByAgentUserQuery(window);
+  return useQuery({
+    ...opts,
+    placeholderData: keepWhileWindowChanges(opts.queryKey, [2]),
+  });
 }
 
 // ─── /spend/by-user ─────────────────────────────────────────────────
 
-export function useSpendByUser(window: Window) {
-  return useQuery({
+export const spendByUserQuery = (window: Window) =>
+  queryOptions({
     queryKey: ["spend", "by-user", window],
     queryFn: () =>
       apiFetch<SpendByUserResponse>(
@@ -104,6 +175,13 @@ export function useSpendByUser(window: Window) {
       ),
     refetchInterval: 30_000,
     staleTime: 10_000,
+  });
+
+export function useSpendByUser(window: Window) {
+  const opts = spendByUserQuery(window);
+  return useQuery({
+    ...opts,
+    placeholderData: keepWhileWindowChanges(opts.queryKey, [2]),
   });
 }
 
@@ -126,7 +204,7 @@ export interface HistogramCostArgs {
   agentName?: string;
 }
 
-export function useHistogramCost(args: HistogramCostArgs) {
+export const histogramCostQuery = (args: HistogramCostArgs) => {
   const { window, bucket, dimension, userID, agentName } = args;
   const params = new URLSearchParams({
     window,
@@ -135,7 +213,7 @@ export function useHistogramCost(args: HistogramCostArgs) {
   });
   if (userID) params.set("user_id", userID);
   if (agentName) params.set("agent_name", agentName);
-  return useQuery({
+  return queryOptions({
     queryKey: [
       "histogram",
       "cost",
@@ -149,6 +227,14 @@ export function useHistogramCost(args: HistogramCostArgs) {
       apiFetch<HistogramCostResponse>(`/histogram/cost?${params.toString()}`),
     refetchInterval: 60_000,
     staleTime: 30_000,
+  });
+};
+
+export function useHistogramCost(args: HistogramCostArgs) {
+  const opts = histogramCostQuery(args);
+  return useQuery({
+    ...opts,
+    placeholderData: keepWhileWindowChanges(opts.queryKey, [2, 3]),
   });
 }
 
@@ -206,16 +292,23 @@ export function useAgentBudgets(names: string[]) {
 // by-agent cadence: an operator fires a run and expects it to land
 // at the top of the table on the next tick.
 
-export function useAgentRuns(name: string | undefined, window: Window) {
-  return useQuery({
+export const agentRunsQuery = (name: string, window: Window) =>
+  queryOptions({
     queryKey: ["agents", name, "runs", window],
     queryFn: () =>
       apiFetch<AgentRunsResponse>(
-        `/agents/${encodeURIComponent(name!)}/runs?window=${encodeURIComponent(window)}`
+        `/agents/${encodeURIComponent(name)}/runs?window=${encodeURIComponent(window)}`
       ),
-    enabled: !!name,
     refetchInterval: 30_000,
     staleTime: 10_000,
+  });
+
+export function useAgentRuns(name: string | undefined, window: Window) {
+  const opts = agentRunsQuery(name ?? "", window);
+  return useQuery({
+    ...opts,
+    enabled: !!name,
+    placeholderData: keepWhileWindowChanges(opts.queryKey, [3]),
   });
 }
 
@@ -348,16 +441,23 @@ export function useToggleTool(agentName: string) {
 // Hive UUID (production) or a friendly string (`u_alice`) in dev —
 // the backend treats it as opaque either way.
 
-export function useUserDetail(userID: string | undefined, window: Window) {
-  return useQuery({
+export const userDetailQuery = (userID: string, window: Window) =>
+  queryOptions({
     queryKey: ["users", userID, window],
     queryFn: () =>
       apiFetch<UserDetailResponse>(
-        `/users/${encodeURIComponent(userID!)}?window=${encodeURIComponent(window)}`
+        `/users/${encodeURIComponent(userID)}?window=${encodeURIComponent(window)}`
       ),
-    enabled: !!userID,
     refetchInterval: 30_000,
     staleTime: 10_000,
+  });
+
+export function useUserDetail(userID: string | undefined, window: Window) {
+  const opts = userDetailQuery(userID ?? "", window);
+  return useQuery({
+    ...opts,
+    enabled: !!userID,
+    placeholderData: keepWhileWindowChanges(opts.queryKey, [2]),
   });
 }
 

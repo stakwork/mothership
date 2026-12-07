@@ -18,6 +18,9 @@ require (
 	// any imported package differs from the host binary's build.
 	// Bump in lockstep with BIFROST_VERSION in the Dockerfile.
 	github.com/redis/go-redis/v9 v9.17.2
+	// go-sqlite3 (internal/stats) is under the same rule: the version
+	// bifrost-http links (framework/go.mod), bumped in lockstep.
+	github.com/mattn/go-sqlite3 v1.14.32
 )
 
 require (

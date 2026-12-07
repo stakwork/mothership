@@ -37,18 +37,11 @@ type UserRunSummary struct {
 //
 // Composition
 // -----------
-// Everything is derived from a single paged scan of `logs.db`
-// filtered by `metadata.user-id = <id>` (with a fallback to the
-// indexed `customer_id` column on Bifrost's logs table, which
-// equals the user-id per the v2 invariant). One round-trip to
-// Bifrost, one in-memory aggregation pass; the dashboard renders
-// the result without further fan-out.
-//
-// Once phase 6's PostLLMHook fills Redis cost accumulators, the
-// `total_cost` field could be sourced from the Redis hash instead
-// of summing logs — same number, less work. Phase 8 doesn't take
-// that shortcut yet because the Redis bucket is per-(agent, day)
-// not per-user.
+// Everything is derived from one read of the user's calls in the
+// window: the rollups' run_usage once they hold it, else a paged scan
+// of Bifrost's logs filtered by `metadata.user-id = <id>` (usage.go,
+// runs). One in-memory aggregation pass; the dashboard renders the
+// result without further fan-out.
 type UserDetailResponse struct {
 	UserID       string           `json:"user_id"`
 	Window       string           `json:"window"`
@@ -149,16 +142,31 @@ func (h *observabilityHandlers) userDetail(w http.ResponseWriter, r *http.Reques
 
 // userSpend handles `GET /_plugin/users/:user_id/spend`. Filters on
 // metadata.user-id, not Bifrost's customer_id column — see the
-// source-of-truth note on spendByUser.
+// source-of-truth note on spendByUser. Read from the usage rollups when
+// they hold the window (usage.go), else from Bifrost's search stats.
 func (h *observabilityHandlers) userSpend(w http.ResponseWriter, r *http.Request, userID string) {
 	window, start, end, ok := parseWindow(w, r)
 	if !ok {
 		return
 	}
+	filter := map[string]string{"user-id": userID}
+	if t, ok, err := h.rollupTotals(r.Context(), start, end, filter); err != nil {
+		writeUpstreamError(w, err, "users.spend")
+		return
+	} else if ok {
+		writeJSON(w, http.StatusOK, UserSpendResponse{
+			UserID:       userID,
+			Window:       window,
+			TotalCost:    t.cost,
+			TotalTokens:  t.tokens,
+			RequestCount: t.requests,
+		})
+		return
+	}
 	res, err := h.logs.search(r.Context(), searchOpts{
 		StartTime: &start,
 		EndTime:   &end,
-		Metadata:  map[string]string{"user-id": userID},
+		Metadata:  filter,
 		Limit:     1,
 	})
 	if err != nil {
@@ -242,30 +250,10 @@ func (h *observabilityHandlers) userRollup(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	logs, err := h.logs.windowLogs(r.Context(), searchOpts{
-		StartTime: &start,
-		EndTime:   &end,
-		Metadata:  map[string]string{"user-id": userID},
-	})
+	rows, err := h.runs(r.Context(), start, end, map[string]string{"user-id": userID})
 	if err != nil {
 		writeUpstreamError(w, err, "users.detail")
 		return
-	}
-
-	// Bifrost's customer_id column is the indexed canonical
-	// user-id (v2 invariant). Older traffic without canonicalized
-	// dims will only show up under customer_id, so do a second
-	// scan filtered by that and merge — same de-dup as RunDetail's
-	// approach to mixed sources.
-	if len(logs) == 0 {
-		// Empty metadata filter — but the user still has the
-		// indexed customer_id column. Bifrost's /api/logs accepts
-		// `customer_ids=` as a first-class filter; the logstore
-		// client doesn't expose it yet, so for phase 8 we fall
-		// through with an empty list. Logs sourced via the dim
-		// filter cover the canonicalized case (post-phase-6)
-		// and the demo case (callers stamp x-bf-dim-user-id).
-		_ = logs
 	}
 
 	out := UserDetailResponse{
@@ -274,82 +262,74 @@ func (h *observabilityHandlers) userRollup(w http.ResponseWriter, r *http.Reques
 		AgentsUsed: []UserAgentUsage{},
 		RecentRuns: []UserRunSummary{},
 	}
-	if len(logs) == 0 {
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
 
-	// Per-agent and per-run aggregation in one pass.
+	// Per-agent and per-run aggregation in one pass. A run's agent is
+	// read off its earliest row that carries one (summarizeRuns' rule
+	// for the user).
 	type agentAgg struct {
-		cost     float64
-		count    int64
-		lastSeen string
+		cost  float64
+		count int64
+		last  time.Time
 	}
 	type runAgg struct {
-		agent     string
-		cost      float64
-		count     int64
-		firstSeen string
-		lastSeen  string
+		agent       string
+		agentAt     time.Time
+		cost        float64
+		count       int64
+		first, last time.Time
 	}
 	byAgent := map[string]*agentAgg{}
 	byRun := map[string]*runAgg{}
 
-	var minTS, maxTS string
-	for _, l := range logs {
-		out.TotalCost += l.Cost
-		out.RequestCount++
-		if minTS == "" || l.Timestamp < minTS {
-			minTS = l.Timestamp
-		}
-		if l.Timestamp > maxTS {
-			maxTS = l.Timestamp
-		}
+	var first, last time.Time
+	for _, u := range rows {
+		out.TotalCost += u.cost
+		out.RequestCount += u.requests
+		first = earliest(first, u.first)
+		last = latest(last, u.last)
 
-		agent := l.Metadata["agent-name"]
-		if agent != "" {
-			a, ok := byAgent[agent]
+		if u.agent != "" {
+			a, ok := byAgent[u.agent]
 			if !ok {
 				a = &agentAgg{}
-				byAgent[agent] = a
+				byAgent[u.agent] = a
 			}
-			a.cost += l.Cost
-			a.count++
-			if l.Timestamp > a.lastSeen {
-				a.lastSeen = l.Timestamp
-			}
+			a.cost += u.cost
+			a.count += u.requests
+			a.last = latest(a.last, u.last)
 		}
 
-		runID := l.Metadata["run-id"]
-		if runID != "" {
-			ru, ok := byRun[runID]
+		if u.run != "" {
+			ru, ok := byRun[u.run]
 			if !ok {
-				ru = &runAgg{agent: agent}
-				byRun[runID] = ru
+				ru = &runAgg{}
+				byRun[u.run] = ru
 			}
-			ru.cost += l.Cost
-			ru.count++
-			if ru.firstSeen == "" || l.Timestamp < ru.firstSeen {
-				ru.firstSeen = l.Timestamp
+			ru.cost += u.cost
+			ru.count += u.requests
+			if u.agent != "" && (ru.agent == "" || u.first.Before(ru.agentAt)) {
+				ru.agent, ru.agentAt = u.agent, u.first
 			}
-			if l.Timestamp > ru.lastSeen {
-				ru.lastSeen = l.Timestamp
-			}
+			ru.first = earliest(ru.first, u.first)
+			ru.last = latest(ru.last, u.last)
 		}
 	}
-	out.FirstSeen = minTS
-	out.LastSeen = maxTS
+	out.FirstSeen = seenAt(first)
+	out.LastSeen = seenAt(last)
 
 	for name, a := range byAgent {
 		out.AgentsUsed = append(out.AgentsUsed, UserAgentUsage{
 			AgentName:    name,
 			TotalCost:    a.cost,
 			RequestCount: a.count,
-			LastSeen:     a.lastSeen,
+			LastSeen:     seenAt(a.last),
 		})
 	}
 	sort.Slice(out.AgentsUsed, func(i, j int) bool {
-		return out.AgentsUsed[i].TotalCost > out.AgentsUsed[j].TotalCost
+		if out.AgentsUsed[i].TotalCost != out.AgentsUsed[j].TotalCost {
+			return out.AgentsUsed[i].TotalCost > out.AgentsUsed[j].TotalCost
+		}
+		return out.AgentsUsed[i].AgentName < out.AgentsUsed[j].AgentName
 	})
 
 	for id, ru := range byRun {
@@ -358,15 +338,13 @@ func (h *observabilityHandlers) userRollup(w http.ResponseWriter, r *http.Reques
 			AgentName:    ru.agent,
 			TotalCost:    ru.cost,
 			RequestCount: ru.count,
-			FirstSeen:    ru.firstSeen,
-			LastSeen:     ru.lastSeen,
+			FirstSeen:    seenAt(ru.first),
+			LastSeen:     seenAt(ru.last),
 		})
 	}
-	sort.Slice(out.RecentRuns, func(i, j int) bool {
-		// Most-recent first — operator's typical "what just
-		// happened" expectation.
-		return out.RecentRuns[i].LastSeen > out.RecentRuns[j].LastSeen
-	})
+	// Most-recent first — operator's typical "what just happened"
+	// expectation.
+	sortByLastSeen(out.RecentRuns, func(r UserRunSummary) (string, string) { return r.LastSeen, r.RunID })
 	// Cap to top 50 by recency; same convention as AgentDetail.
 	if len(out.RecentRuns) > 50 {
 		out.RecentRuns = out.RecentRuns[:50]

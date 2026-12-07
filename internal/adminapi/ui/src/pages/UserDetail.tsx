@@ -33,14 +33,17 @@ import {
   useClearUserRevoke,
   useHistogramCost,
   useRevokeUser,
+  usePrefetchWindows,
   useUserDetail,
+  userDetailQuery,
+  histogramCostQuery,
   useUserQuota,
   useUserRevoke,
   type UserRevokeState,
 } from "../api/queries";
 import type { UserAgentUsage, UserRunSummary } from "../api/types";
 import type { Window } from "../api/manual";
-import { windowToSeconds } from "../api/window";
+import { chartBucket, windowToSeconds } from "../api/window";
 
 interface Props {
   userID: string;
@@ -89,7 +92,7 @@ function fmtRelative(absISO?: string): string {
 
 export function UserDetail({ userID }: Props) {
   const [window, setWindow] = useState<Window>("24h");
-  const bucket = window === "1h" ? "5m" : window === "6h" ? "10m" : "1h";
+  const bucket = chartBucket(window);
   const windowSeconds = windowToSeconds(window);
 
   const q = useUserDetail(userID, window);
@@ -103,6 +106,14 @@ export function UserDetail({ userID }: Props) {
     dimension: "agent-name",
     userID,
   });
+  usePrefetchWindows(
+    window,
+    (w) => [
+      userDetailQuery(userID ?? "", w),
+      histogramCostQuery({ window: w, bucket: chartBucket(w), dimension: "agent-name", userID }),
+    ],
+    !!userID
+  );
 
   // Redis hot state: the revoke cutoff. `null` when the swarm has no
   // Redis (badge hidden, switch disabled), `{ before: null }` when no

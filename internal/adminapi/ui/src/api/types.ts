@@ -792,6 +792,10 @@ export interface AgentSpendResponse {
 }
 
 //////////
+// source: statsbackfill.go
+
+
+//////////
 // source: tickets.go
 
 /**
@@ -864,6 +868,10 @@ export interface TlogUnavailableResponse {
 
 
 //////////
+// source: usage.go
+
+
+//////////
 // source: users.go
 
 /**
@@ -894,17 +902,11 @@ export interface UserRunSummary {
  * UserDetailResponse is the wire shape for /_plugin/users/:id.
  * Composition
  * -----------
- * Everything is derived from a single paged scan of `logs.db`
- * filtered by `metadata.user-id = <id>` (with a fallback to the
- * indexed `customer_id` column on Bifrost's logs table, which
- * equals the user-id per the v2 invariant). One round-trip to
- * Bifrost, one in-memory aggregation pass; the dashboard renders
- * the result without further fan-out.
- * Once phase 6's PostLLMHook fills Redis cost accumulators, the
- * `total_cost` field could be sourced from the Redis hash instead
- * of summing logs — same number, less work. Phase 8 doesn't take
- * that shortcut yet because the Redis bucket is per-(agent, day)
- * not per-user.
+ * Everything is derived from one read of the user's calls in the
+ * window: the rollups' run_usage once they hold it, else a paged scan
+ * of Bifrost's logs filtered by `metadata.user-id = <id>` (usage.go,
+ * runs). One in-memory aggregation pass; the dashboard renders the
+ * result without further fan-out.
  */
 export interface UserDetailResponse {
   user_id: string;

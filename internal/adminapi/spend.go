@@ -6,12 +6,11 @@ import (
 )
 
 // Phase-7 spend rollups that phase 8 didn't ship: by-session,
-// by-model, and the single-agent total. Same strategy as the
-// by-agent / by-user handlers in observability.go — page the window
-// out of Bifrost's /api/logs and bucket in Go, because the dims live
-// in `metadata` and Bifrost's native group-bys are column-bound.
-// Same 200k-row ceiling, same "rows missing the dim are excluded"
-// policy.
+// by-model, and the single-agent total. by-model and the agent total
+// read the usage rollups like by-agent / by-user (usage.go). Sessions
+// are per-call ids the rollups don't keep, so by-session pages the
+// window out of Bifrost's /api/logs and buckets in Go (200k-row
+// ceiling). Same "rows missing the dim are excluded" policy.
 
 // SessionSpend is one row of /_plugin/spend/by-session. A session is
 // whatever the caller stamped on x-bf-dim-session-id (Hive's chat /
@@ -165,8 +164,18 @@ func (h *observabilityHandlers) spendByModel(w http.ResponseWriter, r *http.Requ
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	window, logs, ok := h.windowedLogs(w, r, "spend.by_model")
+	window, start, end, ok := parseWindow(w, r)
 	if !ok {
+		return
+	}
+	rows, err := h.usage(r.Context(), usageQuery{
+		start:  start,
+		end:    end,
+		filter: metadataFilterFromQuery(r),
+		dims:   []string{"provider", "model"},
+	})
+	if err != nil {
+		writeUpstreamError(w, err, "spend.by_model")
 		return
 	}
 
@@ -178,12 +187,12 @@ func (h *observabilityHandlers) spendByModel(w http.ResponseWriter, r *http.Requ
 		count    int64
 	}
 	by := map[string]*agg{}
-	for _, l := range logs {
-		prov := l.Provider
+	for _, u := range rows {
+		prov := u.provider
 		if prov == "" {
 			prov = "unknown"
 		}
-		model := l.Model
+		model := u.model
 		if model == "" {
 			model = "unknown"
 		}
@@ -193,9 +202,9 @@ func (h *observabilityHandlers) spendByModel(w http.ResponseWriter, r *http.Requ
 			a = &agg{model: model, provider: prov}
 			by[k] = a
 		}
-		a.cost += l.Cost
-		a.tokens += l.tokens()
-		a.count++
+		a.cost += u.cost
+		a.tokens += u.tokens
+		a.count += u.requests
 	}
 
 	out := SpendByModelResponse{
@@ -225,9 +234,10 @@ func (h *observabilityHandlers) spendByModel(w http.ResponseWriter, r *http.Requ
 
 // ─── /_plugin/agents/:name/spend ─────────────────────────────────────
 //
-// One agent's totals. Bifrost computes SearchStats over the whole
-// filtered set regardless of the page, so a single limit=1 call
-// returns the numbers without paging rows through the plugin.
+// One agent's totals, from the usage rollups (usage.go). Until they
+// hold the window: Bifrost computes SearchStats over the whole filtered
+// set regardless of the page, so a single limit=1 call returns the
+// numbers without paging rows through the plugin.
 
 func (h *observabilityHandlers) agentSpend(w http.ResponseWriter, r *http.Request, name string) {
 	if r.Method != http.MethodGet {
@@ -238,10 +248,24 @@ func (h *observabilityHandlers) agentSpend(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	filter := map[string]string{"agent-name": name}
+	if t, ok, err := h.rollupTotals(r.Context(), start, end, filter); err != nil {
+		writeUpstreamError(w, err, "agents.spend")
+		return
+	} else if ok {
+		writeJSON(w, http.StatusOK, AgentSpendResponse{
+			AgentName:    name,
+			Window:       window,
+			TotalCost:    t.cost,
+			TotalTokens:  t.tokens,
+			RequestCount: t.requests,
+		})
+		return
+	}
 	res, err := h.logs.search(r.Context(), searchOpts{
 		StartTime: &start,
 		EndTime:   &end,
-		Metadata:  map[string]string{"agent-name": name},
+		Metadata:  filter,
 		Limit:     1,
 	})
 	if err != nil {

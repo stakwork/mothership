@@ -4,8 +4,7 @@
 // parseWindow whitelist).
 
 import type { Window } from "../../api/manual";
-
-const OPTIONS: Window[] = ["1h", "24h", "7d", "30d"];
+import { WINDOWS } from "../../api/window";
 
 interface Props {
   value: Window;
@@ -15,7 +14,7 @@ interface Props {
 export function WindowPicker({ value, onChange }: Props) {
   return (
     <div class="btn-group" role="group" aria-label="time window">
-      {OPTIONS.map((w) => (
+      {WINDOWS.map((w) => (
         <button
           key={w}
           type="button"

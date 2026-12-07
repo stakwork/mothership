@@ -137,6 +137,14 @@ const (
 	// plans/phases/phase-12-transparency-log.md "Persistence".
 	TlogPath = "BIFROST_PLUGIN_TLOG_PATH"
 
+	// StatsPath is the SQLite file the usage rollups live in
+	// (internal/stats): per-minute, per-hour and per-day sums of
+	// requests, cost and tokens that the dashboard's spend and
+	// histogram endpoints read. Defaults to /app/data/stats.db on the
+	// data volume. Deleting it is safe: the next boot backfills it from
+	// Bifrost's logs.
+	StatsPath = "BIFROST_PLUGIN_STATS_PATH"
+
 	// Production, when truthy, forces the `Secure` attribute on the
 	// session cookie regardless of the incoming request's scheme.
 	// Set in swarm/prod; left unset in dev so localhost HTTP works.
@@ -201,6 +209,9 @@ const (
 	// its own directory so a future per-day rotation has somewhere to
 	// go.
 	DefaultTlogPath = "/app/data/tlog/leaves.jsonl"
+
+	// DefaultStatsPath sits next to trust.json on the data volume.
+	DefaultStatsPath = "/app/data/stats.db"
 
 	// DefaultHiveOrigin is production Hive. Override via HIVE_ORIGIN
 	// for staging / dev (e.g. `http://localhost:8080`).
@@ -281,6 +292,10 @@ func PricingPathValue() string { return GetOr(PricingPath, DefaultPricingPath) }
 // TlogPathValue returns the transparency-log leaf file path, falling
 // back to DefaultTlogPath.
 func TlogPathValue() string { return GetOr(TlogPath, DefaultTlogPath) }
+
+// StatsPathValue returns BIFROST_PLUGIN_STATS_PATH, falling back to
+// DefaultStatsPath.
+func StatsPathValue() string { return GetOr(StatsPath, DefaultStatsPath) }
 
 // RedisURLValue returns (url, ok). `ok` is false when unset — callers
 // should treat that as "observability mode" and skip wiring the
