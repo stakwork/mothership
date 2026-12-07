@@ -33,7 +33,10 @@ import {
   useAgentBudget,
   useAgentCatalog,
   useAgentEvals,
+  agentRunsQuery,
+  histogramCostQuery,
   useAgentRuns,
+  usePrefetchWindows,
   useAgentState,
   useHistogramCost,
   useKillAgent,
@@ -42,7 +45,7 @@ import {
   useUnkillAgent,
 } from "../api/queries";
 import type { Window } from "../api/manual";
-import { windowToSeconds } from "../api/window";
+import { chartBucket, windowToSeconds } from "../api/window";
 import { EvalsView } from "./EvalsView";
 
 interface Props {
@@ -95,7 +98,7 @@ function fmtRelative(absISO?: string): string {
 
 export function AgentDetail({ name }: Props) {
   const [window, setWindow] = useState<Window>("24h");
-  const bucket = window === "1h" ? "5m" : window === "6h" ? "10m" : "1h";
+  const bucket = chartBucket(window);
   const windowSeconds = windowToSeconds(window);
 
   const budget = useAgentBudget(name);
@@ -106,6 +109,14 @@ export function AgentDetail({ name }: Props) {
     agentName: name,
   });
   const runs = useAgentRuns(name, window);
+  usePrefetchWindows(
+    window,
+    (w) => [
+      histogramCostQuery({ window: w, bucket: chartBucket(w), dimension: "agent-name", agentName: name }),
+      agentRunsQuery(name ?? "", w),
+    ],
+    !!name
+  );
 
   // Server-filtered, so every series is this agent's; summing all
   // points is the window spend.

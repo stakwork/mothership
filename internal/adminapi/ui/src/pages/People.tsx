@@ -17,7 +17,12 @@ import { WindowPicker } from "../components/controls/WindowPicker";
 import { UserIcon } from "../components/icons";
 import { StatusBadge } from "../components/StatusBadge";
 import { getErrorMessage } from "../api/client";
-import { useRevokedUsers, useSpendByUser } from "../api/queries";
+import {
+  spendByUserQuery,
+  usePrefetchWindows,
+  useRevokedUsers,
+  useSpendByUser,
+} from "../api/queries";
 import type { UserSpend } from "../api/types";
 import type { Window } from "../api/manual";
 
@@ -39,6 +44,7 @@ export function People() {
   const [window, setWindow] = useState<Window>("24h");
   const [, setLocation] = useLocation();
   const q = useSpendByUser(window);
+  usePrefetchWindows(window, (w) => [spendByUserQuery(w)]);
   const revoked = useRevokedUsers();
   // user_id → cutoff. `null` ⇒ redis off on this swarm (every cell
   // renders "—" with a reason), `undefined` ⇒ still loading. The

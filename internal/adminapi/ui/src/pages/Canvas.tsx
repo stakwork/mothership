@@ -33,6 +33,8 @@ import type { CanvasData, CanvasEdge, CanvasNode } from "system-canvas";
 import { SystemCanvas } from "system-canvas-react";
 
 import {
+  spendByAgentUserQuery,
+  usePrefetchWindows,
   useSpendByAgentUser,
   useTrustOrg,
   useTrustStatus,
@@ -553,6 +555,7 @@ function weightToWidth(weight: number, max: number): number {
 export function Canvas() {
   const [window, setWindow] = useState<Window>("24h");
   const matrix = useSpendByAgentUser(window);
+  usePrefetchWindows(window, (w) => [spendByAgentUserQuery(w)]);
   // Selected node id drives the right-drawer. We store the id (not
   // the node object) so a data refetch — which produces fresh node
   // objects — doesn't strand the drawer on a stale reference.

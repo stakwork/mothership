@@ -16,6 +16,8 @@ import {
   useAgentBudgets,
   useAgentCatalogList,
   useAgentStates,
+  spendByAgentQuery,
+  usePrefetchWindows,
   useSpendByAgent,
 } from "../api/queries";
 import type { Window } from "../api/manual";
@@ -54,6 +56,7 @@ export function Agents() {
   const [window, setWindow] = useState<Window>("24h");
   const [, setLocation] = useLocation();
   const q = useSpendByAgent(window);
+  usePrefetchWindows(window, (w) => [spendByAgentQuery(w)]);
   const catalog = useAgentCatalogList();
 
   // Union the registry with spend, keyed by name. Start from the

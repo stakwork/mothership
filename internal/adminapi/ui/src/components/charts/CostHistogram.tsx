@@ -59,17 +59,19 @@ function buildChartData(
   data: HistogramCostResponse,
   windowSeconds: number
 ): { aligned: AlignedData; options: Options } {
-  // The x-axis spans exactly the query window — anchored to "now"
-  // on the right. Pinning the range here means a single data point
-  // (very common during onboarding) renders against a sensible
-  // timeline instead of uPlot's auto-zoom across the epoch.
-  const nowSec = Math.floor(Date.now() / 1000);
-  const xMin = nowSec - windowSeconds;
-  const xMax = nowSec;
-
   // Bucket size from the backend response — width of each cell
   // in the stacked bar / step chart.
   const bucketSec = data.bucket_size_seconds || 3600;
+
+  // The x-axis spans the query window — anchored to "now" on the
+  // right, and on the left to the start of the bucket the window
+  // starts in, so its first (partial) bar is drawn too: with day bars
+  // on 30d that bar is most of a day. Pinning the range here means a
+  // single data point (very common during onboarding) renders against
+  // a sensible timeline instead of uPlot's auto-zoom across the epoch.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const xMin = Math.floor((nowSec - windowSeconds) / bucketSec) * bucketSec;
+  const xMax = nowSec;
 
   // Collect every distinct bucket timestamp across all series and
   // sort once. uPlot requires aligned data: each series has the

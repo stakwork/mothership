@@ -16,13 +16,17 @@ import { TlogCard } from "../components/TlogCard";
 import { WindowPicker } from "../components/controls/WindowPicker";
 import { getErrorMessage } from "../api/client";
 import {
+  histogramCostQuery,
+  spendByAgentQuery,
+  spendByUserQuery,
   useHistogramCost,
+  usePrefetchWindows,
   useSpendByAgent,
   useSpendByUser,
 } from "../api/queries";
 import type { AgentSpend, UserSpend } from "../api/types";
 import type { Window } from "../api/manual";
-import { windowToSeconds } from "../api/window";
+import { chartBucket, windowToSeconds } from "../api/window";
 
 // LLM call costs can be fractions of a cent; clamping to 2 decimals
 // turns the entire dashboard into a wall of $0.00 during dev. Render
@@ -46,7 +50,7 @@ export function Dashboard() {
   // The dashboard's headline KPIs use the same window as the
   // rankings; the chart bucket scales with window.
   const [window, setWindow] = useState<Window>("24h");
-  const bucket = window === "1h" ? "5m" : window === "6h" ? "10m" : "1h";
+  const bucket = chartBucket(window);
   const windowSeconds = windowToSeconds(window);
 
   const agents = useSpendByAgent(window);
@@ -56,6 +60,11 @@ export function Dashboard() {
     bucket,
     dimension: "agent-name",
   });
+  usePrefetchWindows(window, (w) => [
+    spendByAgentQuery(w),
+    spendByUserQuery(w),
+    histogramCostQuery({ window: w, bucket: chartBucket(w), dimension: "agent-name" }),
+  ]);
 
   const totalCost =
     agents.data?.results.reduce((s, r) => s + r.total_cost, 0) ?? 0;
