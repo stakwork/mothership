@@ -507,3 +507,15 @@ func TestNewLogstoreClient_RequiresCreds(t *testing.T) {
 		t.Errorf("client: %+v", c)
 	}
 }
+
+func TestRollupTimeouts_AllowColdMultiWeekWalks(t *testing.T) {
+	if logstoreTimeout < 30*time.Second {
+		t.Errorf("logstoreTimeout = %s, want >= 30s so a single 30d/90d /api/logs page does not 502", logstoreTimeout)
+	}
+	if adminWriteTimeout < 60*time.Second {
+		t.Errorf("adminWriteTimeout = %s, want >= 60s so cold 30d/90d rollups are not cut off mid-walk", adminWriteTimeout)
+	}
+	if adminWriteTimeout <= logstoreTimeout {
+		t.Errorf("adminWriteTimeout (%s) must exceed logstoreTimeout (%s)", adminWriteTimeout, logstoreTimeout)
+	}
+}

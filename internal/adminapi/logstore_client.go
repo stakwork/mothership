@@ -20,11 +20,11 @@ import (
 // would route back through the wrapper, doubling hops for no reason.
 const logstoreBaseURL = "http://127.0.0.1:8080"
 
-// logstoreTimeout caps a single call to Bifrost's /api/logs. Generous
-// because a fresh-cache rankings query against a large SQLite can
-// take a few hundred ms; tight enough that an unresponsive Bifrost
-// surfaces fast to the dashboard.
-const logstoreTimeout = 5 * time.Second
+// logstoreTimeout caps a single call to Bifrost's /api/logs. A cold
+// 30d/90d rollup page runs a full-window COUNT plus a 1000-row SELECT
+// against SQLite logs.db, which can exceed 5s on a busy box; 30s gives
+// each page enough headroom while still surfacing a wedged Bifrost.
+const logstoreTimeout = 30 * time.Second
 
 // logstoreClient is the plugin's HTTP client for Bifrost's logging
 // API. Phase 8 ships four read-only handlers; this client owns the
