@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"github.com/stakwork/mothership/internal/pluginlog"
 )
 
 // Source is where Backfill reads the calls made before the store began
@@ -52,11 +54,13 @@ func (s *Store) Backfill(ctx context.Context, src Source) error {
 			return err
 		}
 		b := newBatch()
+		n := 0
 		for _, e := range events {
 			if e.Time.Before(from) || !e.Time.Before(cursor) {
 				continue
 			}
 			b.add(e)
+			n++
 		}
 		next := from
 		if err := s.write(b, func(tx *sql.Tx) error {
@@ -64,6 +68,7 @@ func (s *Store) Backfill(ctx context.Context, src Source) error {
 		}); err != nil {
 			return err
 		}
+		pluginlog.Logf("stats: backfilled %s .. %s: %d calls", from.UTC().Format(time.RFC3339), cursor.UTC().Format(time.RFC3339), n)
 		cursor = next
 		s.setCovered(time.Unix(ceil(cursor.Unix(), 60), 0))
 		if err := ctx.Err(); err != nil {

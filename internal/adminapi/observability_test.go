@@ -70,6 +70,8 @@ type fakeBifrost struct {
 	// logsCalls counts /api/logs list requests — the window cache
 	// tests assert how many walks a sequence of handler calls costs.
 	logsCalls int
+	// maxLimit is the largest page (?limit) a list request asked for.
+	maxLimit int
 }
 
 // fakeCustomer is the slice of Bifrost's TableCustomer the quota
@@ -159,6 +161,9 @@ func (f *fakeBifrost) serveLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := atoiOr(q.Get("limit"), 50)
 	offset := atoiOr(q.Get("offset"), 0)
+	if limit > f.maxLimit {
+		f.maxLimit = limit
+	}
 
 	// Metadata filters: every metadata_<key>=<value> must match.
 	mdf := map[string]string{}

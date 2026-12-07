@@ -214,3 +214,21 @@ func TestLogEvent(t *testing.T) {
 		t.Fatal("a call still processing must be left out")
 	}
 }
+
+// The backfill reads small pages with its own timeout: log rows carry
+// the calls' messages, and a dashboard-sized page of heavy rows passed
+// the 5 s cap, so one day was retried forever.
+func TestBackfill_ReadsSmallPages(t *testing.T) {
+	bf := newFakeBifrost(t, sampleLogs(time.Now().UTC()))
+	withRollups(t, bf)
+	if bf.maxLimit != backfillPageSize {
+		t.Fatalf("backfill asked for pages of %d rows, want %d", bf.maxLimit, backfillPageSize)
+	}
+	c := &logstoreClient{httpClient: &http.Client{Timeout: logstoreTimeout}}
+	if got := c.withTimeout(backfillTimeout).httpClient.Timeout; got != backfillTimeout {
+		t.Fatalf("backfill client timeout %s, want %s", got, backfillTimeout)
+	}
+	if c.httpClient.Timeout != logstoreTimeout {
+		t.Fatal("withTimeout changed the dashboard client")
+	}
+}

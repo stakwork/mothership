@@ -85,6 +85,14 @@ func basicAuth(user, pass string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 }
 
+// withTimeout is c with its own cap on each call, for a reader nobody
+// is waiting on (the rollup backfill).
+func (c *logstoreClient) withTimeout(d time.Duration) *logstoreClient {
+	cp := *c
+	cp.httpClient = &http.Client{Timeout: d}
+	return &cp
+}
+
 // ─── search ──────────────────────────────────────────────────────────
 
 // metadataMap is Bifrost's log `metadata` decoded to strings.
