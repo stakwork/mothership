@@ -50,11 +50,88 @@ func (u *Usage) add(o Usage) {
 
 // Event is one finished call. Time is when the call started, the
 // timestamp Bifrost gives its log row, so a rollup and the logs put a
-// call in the same bucket.
+// call in the same bucket. Run is the call's run id, empty when it
+// carried none.
 type Event struct {
 	Time time.Time
+	Run  string
 	Dims
 	Usage
+}
+
+// runKey is one row of run_usage: a minute of one run's calls by one
+// agent and user to one model. A call with no run id has run "".
+type runKey struct {
+	minute int64
+	run    string
+	agent  string
+	user   string
+	model  string
+}
+
+// runSums is what run_usage sums, with the start of the earliest and
+// latest call (unix nanoseconds) for a run's first and last seen.
+type runSums struct {
+	Usage
+	first, last int64
+}
+
+func (r *runSums) add(o runSums) {
+	r.Usage.add(o.Usage)
+	if r.first == 0 || o.first < r.first {
+		r.first = o.first
+	}
+	if o.last > r.last {
+		r.last = o.last
+	}
+}
+
+// batch is calls summed per minute, waiting to be written: into usage
+// by Dims, and into run_usage by run.
+type batch struct {
+	usage map[minuteKey]*Usage
+	runs  map[runKey]*runSums
+}
+
+func newBatch() batch {
+	return batch{usage: map[minuteKey]*Usage{}, runs: map[runKey]*runSums{}}
+}
+
+func (b batch) empty() bool { return len(b.usage) == 0 && len(b.runs) == 0 }
+
+func (b batch) add(e Event) {
+	minute := floor(e.Time.Unix(), 60)
+	k := minuteKey{minute: minute, Dims: e.Dims}
+	if u := b.usage[k]; u != nil {
+		u.add(e.Usage)
+	} else {
+		u := e.Usage
+		b.usage[k] = &u
+	}
+	at := e.Time.UnixNano()
+	b.addRun(runKey{minute, e.Run, e.Agent, e.User, e.Model}, runSums{Usage: e.Usage, first: at, last: at})
+}
+
+func (b batch) addRun(k runKey, r runSums) {
+	if p := b.runs[k]; p != nil {
+		p.add(r)
+	} else {
+		b.runs[k] = &r
+	}
+}
+
+// merge adds o into b.
+func (b batch) merge(o batch) {
+	for k, u := range o.usage {
+		if p := b.usage[k]; p != nil {
+			p.add(*u)
+		} else {
+			b.usage[k] = u
+		}
+	}
+	for k, r := range o.runs {
+		b.addRun(k, *r)
+	}
 }
 
 const (
@@ -74,8 +151,8 @@ type Store struct {
 	// what came before.
 	started time.Time
 
-	mu      sync.Mutex // guards pending and coveredFrom
-	pending map[minuteKey]*Usage
+	mu      sync.Mutex // guards pending and covered
+	pending batch
 	covered time.Time // the store answers windows starting at or after this
 
 	writeMu   sync.Mutex // one writer at a time
@@ -106,6 +183,29 @@ CREATE TABLE IF NOT EXISTS usage (
 	total_tokens      INTEGER NOT NULL,
 	PRIMARY KEY (res, bucket, agent, user_id, provider, model)
 ) WITHOUT ROWID;
+-- The same calls per run, for the pages that list runs. run_id is ''
+-- for calls with no run id, so a user's or an agent's totals are here
+-- too. first_at and last_at are the start of the earliest and latest
+-- call in the row, unix nanoseconds.
+CREATE TABLE IF NOT EXISTS run_usage (
+	res               INTEGER NOT NULL,
+	bucket            INTEGER NOT NULL,
+	run_id            TEXT    NOT NULL,
+	agent             TEXT    NOT NULL,
+	user_id           TEXT    NOT NULL,
+	model             TEXT    NOT NULL,
+	requests          INTEGER NOT NULL,
+	errors            INTEGER NOT NULL,
+	cost              REAL    NOT NULL,
+	prompt_tokens     INTEGER NOT NULL,
+	completion_tokens INTEGER NOT NULL,
+	total_tokens      INTEGER NOT NULL,
+	first_at          INTEGER NOT NULL,
+	last_at           INTEGER NOT NULL,
+	PRIMARY KEY (res, bucket, run_id, agent, user_id, model)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS run_usage_agent ON run_usage (res, agent, bucket);
+CREATE INDEX IF NOT EXISTS run_usage_user  ON run_usage (res, user_id, bucket);
 CREATE TABLE IF NOT EXISTS meta (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -123,6 +223,20 @@ ON CONFLICT (res, bucket, agent, user_id, provider, model) DO UPDATE SET
 	prompt_tokens     = prompt_tokens     + excluded.prompt_tokens,
 	completion_tokens = completion_tokens + excluded.completion_tokens,
 	total_tokens      = total_tokens      + excluded.total_tokens`
+
+const upsertRun = `
+INSERT INTO run_usage (res, bucket, run_id, agent, user_id, model,
+	requests, errors, cost, prompt_tokens, completion_tokens, total_tokens, first_at, last_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (res, bucket, run_id, agent, user_id, model) DO UPDATE SET
+	requests          = requests          + excluded.requests,
+	errors            = errors            + excluded.errors,
+	cost              = cost              + excluded.cost,
+	prompt_tokens     = prompt_tokens     + excluded.prompt_tokens,
+	completion_tokens = completion_tokens + excluded.completion_tokens,
+	total_tokens      = total_tokens      + excluded.total_tokens,
+	first_at          = MIN(first_at, excluded.first_at),
+	last_at           = MAX(last_at, excluded.last_at)`
 
 // Meta keys.
 const (
@@ -152,7 +266,7 @@ func open(path string, now func() time.Time) (*Store, error) {
 	s := &Store{
 		db:      db,
 		now:     now,
-		pending: map[minuteKey]*Usage{},
+		pending: newBatch(),
 		stop:    make(chan struct{}),
 		done:    make(chan struct{}),
 	}
@@ -242,14 +356,8 @@ func (s *Store) Record(e Event) {
 	if e.Time.IsZero() {
 		e.Time = s.now()
 	}
-	k := minuteKey{minute: floor(e.Time.Unix(), 60), Dims: e.Dims}
 	s.mu.Lock()
-	u := s.pending[k]
-	if u == nil {
-		u = &Usage{}
-		s.pending[k] = u
-	}
-	u.add(e.Usage)
+	s.pending.add(e)
 	s.mu.Unlock()
 }
 
@@ -272,20 +380,14 @@ func (s *Store) loop() {
 // Flush writes every recorded call to the database.
 func (s *Store) Flush() error {
 	s.mu.Lock()
-	batch := s.pending
-	s.pending = map[minuteKey]*Usage{}
+	b := s.pending
+	s.pending = newBatch()
 	s.mu.Unlock()
-	if len(batch) > 0 {
-		if err := s.write(batch, nil); err != nil {
+	if !b.empty() {
+		if err := s.write(b, nil); err != nil {
 			// Put them back for the next flush rather than lose them.
 			s.mu.Lock()
-			for k, u := range batch {
-				if p := s.pending[k]; p != nil {
-					p.add(*u)
-				} else {
-					s.pending[k] = u
-				}
-			}
+			s.pending.merge(b)
 			s.mu.Unlock()
 			return err
 		}
@@ -293,9 +395,10 @@ func (s *Store) Flush() error {
 	return s.prune()
 }
 
-// write adds a batch of per-minute sums to every resolution in one
-// transaction, then runs then (if any) inside the same transaction.
-func (s *Store) write(batch map[minuteKey]*Usage, then func(*sql.Tx) error) error {
+// write adds a batch of per-minute sums to every resolution of both
+// tables in one transaction, then runs then (if any) inside the same
+// transaction.
+func (s *Store) write(b batch, then func(*sql.Tx) error) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	tx, err := s.db.Begin()
@@ -308,11 +411,27 @@ func (s *Store) write(batch map[minuteKey]*Usage, then func(*sql.Tx) error) erro
 		return err
 	}
 	defer stmt.Close()
-	for k, u := range batch {
+	for k, u := range b.usage {
 		for _, r := range resolutions {
 			if _, err := stmt.Exec(r.seconds, floor(k.minute, r.seconds),
 				k.Agent, k.User, k.Provider, k.Model,
 				u.Requests, u.Errors, u.Cost, u.PromptTokens, u.CompletionTokens, u.TotalTokens,
+			); err != nil {
+				return err
+			}
+		}
+	}
+	runStmt, err := tx.Prepare(upsertRun)
+	if err != nil {
+		return err
+	}
+	defer runStmt.Close()
+	for k, u := range b.runs {
+		for _, r := range resolutions {
+			if _, err := runStmt.Exec(r.seconds, floor(k.minute, r.seconds),
+				k.run, k.agent, k.user, k.model,
+				u.Requests, u.Errors, u.Cost, u.PromptTokens, u.CompletionTokens, u.TotalTokens,
+				u.first, u.last,
 			); err != nil {
 				return err
 			}
@@ -328,19 +447,23 @@ func (s *Store) write(batch map[minuteKey]*Usage, then func(*sql.Tx) error) erro
 
 // prune drops buckets past their resolution's retention.
 func (s *Store) prune() error {
+	// lastPrune is read under writeMu too: the flush loop and a direct
+	// Flush (Close, tests) may prune at once.
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	now := s.now()
 	if now.Sub(s.lastPrune) < pruneEvery {
 		return nil
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	for _, r := range resolutions {
 		if r.keep == 0 {
 			continue
 		}
-		if _, err := s.db.Exec(`DELETE FROM usage WHERE res = ? AND bucket < ?`,
-			r.seconds, now.Add(-r.keep).Unix()); err != nil {
-			return err
+		for _, table := range []string{"usage", "run_usage"} {
+			if _, err := s.db.Exec(`DELETE FROM `+table+` WHERE res = ? AND bucket < ?`,
+				r.seconds, now.Add(-r.keep).Unix()); err != nil {
+				return err
+			}
 		}
 	}
 	s.lastPrune = now
@@ -489,6 +612,94 @@ func (s *Store) Query(ctx context.Context, q Query) ([]Row, error) {
 			r.Bucket = time.Unix(k.bucket, 0).UTC()
 		}
 		out = append(out, r)
+	}
+	return out, nil
+}
+
+// RunQuery is a window of run_usage to read: only Agent's and User's
+// calls, when they are set.
+type RunQuery struct {
+	Start, End time.Time
+	Agent      string
+	User       string
+}
+
+// RunRow is one (run, agent, user, model) sum over a window. Run is
+// empty for the calls that carried no run id. First and Last are when
+// the earliest and the latest of its calls started.
+type RunRow struct {
+	Run   string
+	Agent string
+	User  string
+	Model string
+	Usage
+	First, Last time.Time
+}
+
+// Runs sums the window per run, agent, user and model. It returns
+// ErrNotCovered when the window starts before what the store holds.
+func (s *Store) Runs(ctx context.Context, q RunQuery) ([]RunRow, error) {
+	if q.Start.Before(s.CoveredFrom()) {
+		return nil, ErrNotCovered
+	}
+	segs, ok := plan(q.Start, q.End, s.now(), 0)
+	if !ok {
+		return nil, ErrNotCovered
+	}
+	sums := map[runKey]*runSums{}
+	var order []runKey
+	for _, seg := range segs {
+		where := `res = ? AND bucket >= ? AND bucket < ?`
+		args := []any{seg.res, seg.from, seg.to}
+		if q.Agent != "" {
+			where += " AND agent = ?"
+			args = append(args, q.Agent)
+		}
+		if q.User != "" {
+			where += " AND user_id = ?"
+			args = append(args, q.User)
+		}
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT run_id, agent, user_id, model,
+				SUM(requests), SUM(errors), SUM(cost),
+				SUM(prompt_tokens), SUM(completion_tokens), SUM(total_tokens),
+				MIN(first_at), MAX(last_at)
+			FROM run_usage WHERE `+where+`
+			GROUP BY run_id, agent, user_id, model`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var k runKey
+			var r runSums
+			if err := rows.Scan(&k.run, &k.agent, &k.user, &k.model,
+				&r.Requests, &r.Errors, &r.Cost, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens,
+				&r.first, &r.last); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if p := sums[k]; p != nil {
+				p.add(r)
+			} else {
+				sums[k] = &r
+				order = append(order, k)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]RunRow, 0, len(order))
+	for _, k := range order {
+		r := sums[k]
+		out = append(out, RunRow{
+			Run: k.run, Agent: k.agent, User: k.user, Model: k.model,
+			Usage: r.Usage,
+			First: time.Unix(0, r.first).UTC(),
+			Last:  time.Unix(0, r.last).UTC(),
+		})
 	}
 	return out, nil
 }

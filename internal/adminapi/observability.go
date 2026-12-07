@@ -229,6 +229,11 @@ func (h *observabilityHandlers) usage(ctx context.Context, q usageQuery) ([]usag
 	return usageReader{logs: h.logs, stats: h.stats}.usage(ctx, q)
 }
 
+// runs reads the rows the agent-runs and user pages sum (usage.go).
+func (h *observabilityHandlers) runs(ctx context.Context, start, end time.Time, filter map[string]string) ([]runRow, error) {
+	return usageReader{logs: h.logs, stats: h.stats}.runs(ctx, start, end, filter)
+}
+
 // ─── /_plugin/spend/by-agent ─────────────────────────────────────────
 
 // Aggregation strategy

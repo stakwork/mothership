@@ -11,9 +11,10 @@ import (
 
 // BenchmarkQuery times the dashboard's reads against a busy swarm:
 // 500k calls over 30 days (~16.7k a day), 25 agents and 4 models, with
-// 10 or 60 users. 60 users with every agent and model, uniformly at
-// random, is the worst case for the rollups: nearly every call in an
-// hour is its own (agent, user, provider, model) row.
+// 10 or 60 users, in runs of 20 calls. 60 users with every agent and
+// model, uniformly at random, is the worst case for the rollups: nearly
+// every call in an hour is its own (agent, user, provider, model) row,
+// and a run's 20 calls are spread over as many agents and users.
 //
 //	go test ./internal/stats -run '^$' -bench Query -benchtime 20x
 func BenchmarkQuery(b *testing.B) {
@@ -49,6 +50,31 @@ func BenchmarkQuery(b *testing.B) {
 				b.ReportMetric(float64(len(rows)), "rows")
 			})
 		}
+		// The agent page's runs table and the user page (run_usage).
+		for _, q := range []struct {
+			name   string
+			window time.Duration
+			agent  string
+			user   string
+		}{
+			{"agent-runs-24h", 24 * time.Hour, "agent-3", ""},
+			{"agent-runs-30d", 30 * 24 * time.Hour, "agent-3", ""},
+			{"user-runs-30d", 30 * 24 * time.Hour, "", "user-3"},
+		} {
+			b.Run(fmt.Sprintf("users=%d/%s", users, q.name), func(b *testing.B) {
+				var rows []RunRow
+				for i := 0; i < b.N; i++ {
+					var err error
+					rows, err = s.Runs(context.Background(), RunQuery{
+						Start: now.Add(-q.window), End: now, Agent: q.agent, User: q.user,
+					})
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.ReportMetric(float64(len(rows)), "rows")
+			})
+		}
 	}
 }
 
@@ -71,6 +97,8 @@ func benchStore(b *testing.B, calls, users int) (*Store, time.Time) {
 	for i := 0; i < calls; i++ {
 		s.Record(Event{
 			Time: now.Add(-span + span/time.Duration(calls)*time.Duration(i)),
+			// Runs of 20 calls each.
+			Run: fmt.Sprintf("run-%d", i/20),
 			Dims: Dims{
 				Agent:    fmt.Sprintf("agent-%d", rng.Intn(25)),
 				User:     fmt.Sprintf("user-%d", rng.Intn(users)),

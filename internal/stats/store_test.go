@@ -211,6 +211,13 @@ func TestStore_PrunesPastRetention(t *testing.T) {
 	if minutes != 0 || hours != 1 || days != 1 {
 		t.Fatalf("after 72h: minute=%d hour=%d day=%d rows, want 0/1/1", minutes, hours, days)
 	}
+	var runMinutes int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM run_usage WHERE res = 60`).Scan(&runMinutes); err != nil {
+		t.Fatal(err)
+	}
+	if runMinutes != 0 {
+		t.Fatalf("after 72h: %d run_usage minute rows, want 0", runMinutes)
+	}
 	// The call is still counted, from hours and days.
 	rows, err := s.Query(context.Background(), Query{Start: t0.Add(-time.Hour), End: c.now()})
 	if err != nil {
@@ -246,4 +253,87 @@ func TestStore_NoRowCeiling(t *testing.T) {
 		t.Fatalf("30d = %d requests $%.3f, want %d $%.3f", got.Requests, got.Cost, n, n*0.001)
 	}
 	t.Logf("30d over %d calls: %d rows in %s", n, len(rows), took)
+}
+
+// run_usage keeps each run's calls apart, with when its first and last
+// call started, across every resolution a window is read from.
+func TestStore_Runs(t *testing.T) {
+	c := &clock{t: t0}
+	s := openTest(t, filepath.Join(t.TempDir(), "stats.db"), c)
+	markComplete(t, s)
+
+	run := func(at time.Time, id, agent, user, model string, cost float64) Event {
+		e := call(at, agent, user, model, cost, 10)
+		e.Run = id
+		return e
+	}
+	// r1 spans three days and two models; r2 is one call; the bare
+	// call has no run.
+	r1First := t0.Add(-70*time.Hour - 30*time.Second)
+	r1Last := t0.Add(-90 * time.Second)
+	for _, e := range []Event{
+		run(r1First, "r1", "coder", "alice", "sonnet", 1),
+		run(t0.Add(-30*time.Hour), "r1", "coder", "alice", "haiku", 2),
+		run(r1Last, "r1", "coder", "alice", "sonnet", 4),
+		run(t0.Add(-10*time.Minute), "r2", "search", "bob", "gpt", 8),
+		call(t0.Add(-5*time.Minute), "coder", "alice", "sonnet", 16, 10),
+	} {
+		s.Record(e)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	sum := func(rows []RunRow) map[string]Usage {
+		out := map[string]Usage{}
+		for _, r := range rows {
+			u := out[r.Run]
+			u.add(r.Usage)
+			out[r.Run] = u
+		}
+		return out
+	}
+
+	// Three days: day buckets inside, hours and minutes at the edges.
+	rows, err := s.Runs(context.Background(), RunQuery{Start: t0.Add(-72 * time.Hour), End: t0, Agent: "coder"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sum(rows)
+	if len(got) != 2 || got["r1"].Requests != 3 || !near(got["r1"].Cost, 7) || got[""].Requests != 1 || !near(got[""].Cost, 16) {
+		t.Fatalf("coder's runs over 72h = %+v", got)
+	}
+	var first, last time.Time
+	models := map[string]int64{}
+	for _, r := range rows {
+		if r.Run != "r1" {
+			continue
+		}
+		models[r.Model] += r.Requests
+		if first.IsZero() || r.First.Before(first) {
+			first = r.First
+		}
+		if r.Last.After(last) {
+			last = r.Last
+		}
+	}
+	if !first.Equal(r1First) || !last.Equal(r1Last) {
+		t.Fatalf("r1 seen %s..%s, want %s..%s", first, last, r1First, r1Last)
+	}
+	if models["sonnet"] != 2 || models["haiku"] != 1 {
+		t.Fatalf("r1 models = %v", models)
+	}
+
+	// The last hour, one user: minute buckets only.
+	rows, err = s.Runs(context.Background(), RunQuery{Start: t0.Add(-time.Hour), End: t0, User: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sum(rows); len(got) != 1 || got["r2"].Requests != 1 || !near(got["r2"].Cost, 8) {
+		t.Fatalf("bob's last hour = %+v", got)
+	}
+
+	if _, err := s.Runs(context.Background(), RunQuery{Start: time.Time{}.Add(time.Hour), End: t0}); err != nil {
+		t.Fatalf("a complete store answers any window: %v", err)
+	}
 }

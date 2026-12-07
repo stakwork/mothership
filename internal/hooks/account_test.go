@@ -69,6 +69,7 @@ func newDimsContext() *schemas.BifrostContext {
 	pluginctx.SetDims(ctx, map[string]string{
 		pluginctx.DimAgentName: "coder",
 		pluginctx.DimUserID:    "alice",
+		pluginctx.DimRunID:     "run-1",
 	})
 	return ctx
 }
@@ -108,6 +109,13 @@ func TestLLMPost_RecordsRollupWithoutClaims(t *testing.T) {
 	r := rows[0]
 	if r.Agent != "coder" || r.User != "alice" || r.Provider != "openai" || r.Model != "gpt-x" {
 		t.Fatalf("dims = %+v", r.Dims)
+	}
+	runs, err := s.Runs(context.Background(), stats.RunQuery{Start: time.Now().Add(-time.Hour), End: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Run != "run-1" || runs[0].Requests != 1 || runs[0].First.IsZero() {
+		t.Fatalf("run rollup = %+v", runs)
 	}
 }
 

@@ -66,6 +66,7 @@ func logEvent(l logstoreLog, until time.Time) (stats.Event, bool) {
 	}
 	e := stats.Event{
 		Time: ts,
+		Run:  l.Metadata["run-id"],
 		Dims: stats.Dims{
 			Agent:    l.Metadata["agent-name"],
 			User:     l.Metadata["user-id"],

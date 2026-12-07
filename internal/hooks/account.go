@@ -45,6 +45,7 @@ func statsEvent(ctx *schemas.BifrostContext, call callUsage, costUSD float64, fa
 	dims := pluginctx.Dims(ctx)
 	e := stats.Event{
 		Time: time.Now().Add(-pluginctx.Elapsed(ctx)),
+		Run:  dims[pluginctx.DimRunID],
 		Dims: stats.Dims{
 			Agent:    dims[pluginctx.DimAgentName],
 			User:     dims[pluginctx.DimUserID],

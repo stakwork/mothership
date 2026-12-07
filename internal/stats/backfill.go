@@ -51,21 +51,15 @@ func (s *Store) Backfill(ctx context.Context, src Source) error {
 		if err != nil {
 			return err
 		}
-		batch := map[minuteKey]*Usage{}
+		b := newBatch()
 		for _, e := range events {
 			if e.Time.Before(from) || !e.Time.Before(cursor) {
 				continue
 			}
-			k := minuteKey{minute: floor(e.Time.Unix(), 60), Dims: e.Dims}
-			if u := batch[k]; u != nil {
-				u.add(e.Usage)
-			} else {
-				u := e.Usage
-				batch[k] = &u
-			}
+			b.add(e)
 		}
 		next := from
-		if err := s.write(batch, func(tx *sql.Tx) error {
+		if err := s.write(b, func(tx *sql.Tx) error {
 			return s.setMeta(tx, metaCursor, next.Unix())
 		}); err != nil {
 			return err

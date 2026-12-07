@@ -102,9 +102,16 @@ var rollupEndpoints = []string{
 	"/_plugin/spend/by-model?window=1h",
 	"/_plugin/histogram/cost?window=1h&bucket=10m&dimension=agent-name",
 	"/_plugin/histogram/cost?window=1h&bucket=10m&dimension=user-id&agent_name=coder",
+	// The bars the UI asks for on 7d and 30d (chartBucket).
+	"/_plugin/histogram/cost?window=7d&bucket=6h&dimension=agent-name",
+	"/_plugin/histogram/cost?window=30d&bucket=1d&dimension=agent-name&user_id=u_alice",
 	"/_plugin/histogram/tokens?window=1h&bucket=10m&dimension=agent-name",
 	"/_plugin/agents/coder/spend?window=1h",
 	"/_plugin/users/u_alice/spend?window=1h",
+	"/_plugin/agents/coder/runs?window=1h",
+	"/_plugin/agents/web-search/runs?window=1h",
+	"/_plugin/users/u_alice?window=1h",
+	"/_plugin/users/u_bob?window=1h",
 }
 
 // The rollups give the same answers the logs do.
@@ -144,6 +151,20 @@ func TestRollups_ServeWithoutBifrost(t *testing.T) {
 	_ = json.Unmarshal(raw, &out)
 	if len(out.Results) != 2 || out.Results[0].AgentName != "coder" || math.Abs(out.Results[0].TotalCost-0.15) > 1e-9 {
 		t.Fatalf("by-agent from rollups = %+v", out)
+	}
+
+	// The run lists too: the agent page's runs and the user page.
+	var runs AgentRunsResponse
+	raw, _ = json.Marshal(getJSON(t, srv, srv.URL+"/_plugin/agents/coder/runs?window=30d"))
+	_ = json.Unmarshal(raw, &runs)
+	if runs.Total != 1 || runs.Runs[0].RunID != "r1" || runs.Runs[0].RequestCount != 2 || runs.Runs[0].UserID != "u_alice" {
+		t.Fatalf("agent runs from rollups = %+v", runs)
+	}
+	var user UserDetailResponse
+	raw, _ = json.Marshal(getJSON(t, srv, srv.URL+"/_plugin/users/u_alice?window=30d"))
+	_ = json.Unmarshal(raw, &user)
+	if user.RequestCount != 2 || len(user.RecentRuns) != 1 || user.RecentRuns[0].AgentName != "coder" || user.FirstSeen == "" {
+		t.Fatalf("user detail from rollups = %+v", user)
 	}
 }
 

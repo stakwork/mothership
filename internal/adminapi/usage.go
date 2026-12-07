@@ -197,3 +197,119 @@ func (h *observabilityHandlers) rollupTotals(ctx context.Context, start, end tim
 	}
 	return t, ok, err
 }
+
+// runRow is a slice of calls for the pages that list runs: one log
+// row, or one run_usage row (one run, agent, user and model). run is
+// empty for calls with no run id. first and last are when the earliest
+// and the latest of its calls started; zero when a log row's timestamp
+// did not parse.
+type runRow struct {
+	run, agent, user, model string
+
+	requests    int64
+	cost        float64
+	tokens      int64
+	first, last time.Time
+}
+
+// runs reads the rows the agent-runs and user pages sum: from the
+// rollups' run_usage when they hold the window and the filter is one
+// they answer (agent-name, user-id), otherwise from the logs. Either
+// way the handler sees runRows, so the two paths cannot disagree.
+func (r usageReader) runs(ctx context.Context, start, end time.Time, filter map[string]string) ([]runRow, error) {
+	if rows, ok, err := r.runsFromRollups(ctx, start, end, filter); ok || err != nil {
+		return rows, err
+	}
+	logs, err := r.logs.windowLogs(ctx, searchOpts{
+		StartTime: &start,
+		EndTime:   &end,
+		Metadata:  filter,
+	})
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]runRow, 0, len(logs))
+	for _, l := range logs {
+		ts := parseLogTimestamp(l.Timestamp)
+		rows = append(rows, runRow{
+			run:      l.Metadata["run-id"],
+			agent:    l.Metadata["agent-name"],
+			user:     l.Metadata["user-id"],
+			model:    l.Model,
+			requests: 1,
+			cost:     l.Cost,
+			tokens:   l.tokens(),
+			first:    ts,
+			last:     ts,
+		})
+	}
+	return rows, nil
+}
+
+func (r usageReader) runsFromRollups(ctx context.Context, start, end time.Time, filter map[string]string) (rows []runRow, ok bool, err error) {
+	if r.stats == nil {
+		return nil, false, nil
+	}
+	s := r.stats()
+	if s == nil {
+		return nil, false, nil
+	}
+	q := stats.RunQuery{Start: start, End: end}
+	for k, v := range filter {
+		switch k {
+		case "agent-name":
+			q.Agent = v
+		case "user-id":
+			q.User = v
+		default:
+			return nil, false, nil
+		}
+	}
+	got, err := s.Runs(ctx, q)
+	if errors.Is(err, stats.ErrNotCovered) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	rows = make([]runRow, 0, len(got))
+	for _, g := range got {
+		rows = append(rows, runRow{
+			run:      g.Run,
+			agent:    g.Agent,
+			user:     g.User,
+			model:    g.Model,
+			requests: g.Requests,
+			cost:     g.Cost,
+			tokens:   g.TotalTokens,
+			first:    g.First,
+			last:     g.Last,
+		})
+	}
+	return rows, true, nil
+}
+
+// earliest and latest keep the zero time (a timestamp that did not
+// parse) out of a first or last seen.
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// seenAt is a first or last seen on the wire: RFC 3339 in UTC, empty
+// when unknown.
+func seenAt(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
