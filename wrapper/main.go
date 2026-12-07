@@ -44,6 +44,8 @@
 //     without BIFROST_PROVISIONING_TOKEN).
 //  4. Opens the public listener, and archives moved-aside logs.db sets
 //     to the bucket in the background (legacy.go).
+//  5. In the background, raises every provider's stream idle timeout
+//     to at least 600 s (streamidle.go).
 //
 // If bifrost-http exits unexpectedly, the wrapper exits with the same
 // status; the container then restarts under docker-compose's
@@ -320,6 +322,11 @@ func main() {
 	} else {
 		listen(fmt.Sprintf("plugin_routes_enabled=%t", pluginReady))
 	}
+
+	// A stream idle timeout of at least 600 s on every provider
+	// (streamidle.go). In the background: each write lists the
+	// provider's models, and the gateway serves meanwhile.
+	go raiseStreamIdleTimeouts(rootCtx, logger, adminAPIFromEnv(os.Getenv), streamIdleFloor)
 
 	// Wait for either a shutdown signal, the public server to error
 	// out, or bifrost-http to exit on its own.

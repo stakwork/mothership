@@ -61,7 +61,8 @@ mothership/
 │   ├── main.go        # PID-1 binary: owns :8181, fronts bifrost + /_plugin/*
 │   ├── logsoffload.go # BIFROST_LOGS_S3_* -> config.json logs_store (+ 30-day retention)
 │   ├── legacy.go      # preflight, move the pre-offload logs.db aside, archive it
-│   └── identity.go    # BIFROST_IDENTITY_ISSUER: the gateway as its own OIDC issuer
+│   ├── identity.go    # BIFROST_IDENTITY_ISSUER: the gateway as its own OIDC issuer
+│   └── streamidle.go  # every provider's stream idle timeout: at least 600 s
 └── logarchive/        # /app/logs-archive: S3 preflight + legacy logs.db upload
                        #   (own module, AWS SDK pinned to bifrost's versions)
 ```
@@ -135,6 +136,57 @@ with no provider keys:
 ```bash
 make docker-build
 cd auth/ts && npm install --no-package-lock && node --import tsx ../../scripts/route-e2e.ts
+```
+
+## Stream idle timeout
+
+Bifrost closes a stream that sends no bytes for the provider's
+`network_config.stream_idle_timeout_in_seconds`: 120 s when unset
+(`DefaultStreamIdleTimeout`, Bifrost's `core/providers/utils/utils.go`).
+Gemini sends a function call's arguments in one piece, once it has finished
+them, so a tool call that writes a whole file is silent for about 3 s per
+KB. One of about 40 KB failed with `stream idle timeout: no data received
+within configured window`. A reasoning model that thinks without streaming
+its thoughts is silent the same way.
+
+So the wrapper keeps that timeout at 600 s or more on every provider the
+gateway has, built-in or custom, whatever its models do
+(`wrapper/streamidle.go`). Once bifrost-http is up, it reads each provider
+and, when the value is lower, writes its `network_config` back with only
+that field raised. A higher value set from the dashboard stays. A provider
+added later gets it at the next start. A custom upstream that sends no
+`[DONE]` and keeps the connection open now waits 600 s at the end of each
+answer without its two stream flags ("Custom providers, end to end").
+
+Nothing else on the way ends a stream sooner.
+`default_request_timeout_in_seconds` (300 s) bounds only the wait for the
+response headers: Bifrost's streaming transport clears it once they arrive
+(`core/providers/utils/roundtripper.go`). bifrost-http's server, the
+wrapper and stadeum's Caddy set no write timeout. The caller's own client
+may: Node's `fetch` gives up after 300 s without a byte (undici's
+`bodyTimeout`).
+
+**Never change a built-in provider's entry in the seed `config.json`.**
+Bifrost hashes each provider's entry in the file and stores the hash with
+the provider. A boot that finds the entry changed replaces the stored
+provider with the file's, keys included (`mergeProviderWithHash` and
+`mergeProviderKeys`, Bifrost's `transports/bifrost-http/lib/config.go`).
+A box's real keys were written through the admin API into the file's
+`env.*` slots (stadeum's Models page), so a changed `gemini` entry puts the
+empty `env.GOOGLE_API_KEY` back on every box at its next start. Set a
+provider's setting with `PUT /api/providers/{p}` instead: it replaces only
+`network_config` and `concurrency_and_buffer_size`, and keeps the keys and
+the stored hash, so the value survives restarts.
+
+`scripts/stream-idle-e2e.ts` proves all of this on the image, with no
+provider key: a box upgraded from `stable` keeps Gemini's key and gets
+600 s on every provider, a stand-in Gemini that is silent for 130 s
+returns its tool call at 600 s and fails after 120 s at 120 s, and the same
+600 s put in the seed instead empties Gemini's key slot.
+
+```bash
+make docker-build
+cd auth/ts && npm install --no-package-lock && node --import tsx ../../scripts/stream-idle-e2e.ts
 ```
 
 ## Authentication
@@ -346,7 +398,7 @@ What it shows, on bifrost `transports/v2.2.2` and again on `transports/v2.6.0`:
   or closes the connection, needs neither flag. One that skips `[DONE]` and
   keeps the connection open needs both `does_not_send_done_marker` and
   `wait_for_usage`. Without them, each answer waits for the stream idle
-  timeout (60 s by default). With `does_not_send_done_marker` alone, the usage
+  timeout (120 s by default). With `does_not_send_done_marker` alone, the usage
   is dropped and the call counts $0.
 - **Everything survives a restart with the baked `config.json`:** the price
   table, the custom providers with their keys and flags, and a key that
