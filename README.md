@@ -214,6 +214,14 @@ The order in which to switch, and how to go back, is there: going back from
 value in force and where it came from; `GET /_plugin/trust/status` lists the
 formats.
 
+`scripts/baklava-e2e.ts` takes the image through the whole switch and back, with
+one permission written in both formats:
+
+```bash
+make docker-build
+(cd auth/baklava && npm install) && cd auth/ts && npm install --no-package-lock && node --import tsx ../../scripts/baklava-e2e.ts
+```
+
 ### Realtime endpoints are blocked at the wrapper
 
 The wrapper refuses bifrost's realtime routes (`/realtime`,
