@@ -22,7 +22,8 @@ export interface LayerTerms {
   realms?: Readonly<Record<string, { max_usd_micros?: number }>> | undefined;
 }
 
-const label = (v: Json) => (typeof v === "string" && v !== "" && !/\p{Cc}/u.test(v) ? v : undefined);
+const LABEL = /^[!-.0-~]{1,256}$/;
+const label = (v: Json) => (typeof v === "string" && LABEL.test(v) ? v : undefined);
 const above0 = (v: Json) => asWhole(v) || undefined;
 const labels = (v: Json) =>
   Array.isArray(v) && v.length > 0 && v.every((one) => label(one)) ? (v as string[]) : undefined;

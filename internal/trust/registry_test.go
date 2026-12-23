@@ -71,6 +71,9 @@ func TestOrgValidate_RejectsBadPubkey(t *testing.T) {
 		// 33 bytes, valid prefix, but x-coord is all zeros — not on
 		// the secp256k1 curve, so ParsePubKey must reject it.
 		"not-on-curve": "02" + strings.Repeat("00", 32),
+		// Ed25519 points of small order: anybody can sign for them.
+		"ed25519-zeros": strings.Repeat("00", 32),
+		"ed25519-one":   "01" + strings.Repeat("00", 31),
 	}
 	for name, pk := range cases {
 		t.Run(name, func(t *testing.T) {

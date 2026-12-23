@@ -172,7 +172,7 @@ type ModelPrice struct {
 type pluginConfigEnvelope struct {
 	EnforceMacaroons *bool                  `json:"enforce_macaroons"`
 	EnforceBudgets   *bool                  `json:"enforce_budgets"`
-	Tokens           string                 `json:"tokens"`
+	Tokens           any                    `json:"tokens"` // any: a wrong type is a typo too, not a reason to drop the plugin
 	AgentBudgets     map[string]AgentBudget `json:"agent_budgets"`
 	ModelPricing     map[string]ModelPrice  `json:"model_pricing"`
 }
@@ -264,7 +264,9 @@ func parseConfig(raw any) (Config, error) {
 			cfg.EnforceBudgets = *envelope.EnforceBudgets
 			cfg.EnforceBudgetsSource = "config"
 		}
-		setTokens(envelope.Tokens, "config", &cfg)
+		if envelope.Tokens != nil {
+			setTokens(fmt.Sprint(envelope.Tokens), "config", &cfg)
+		}
 	}
 	// Env overrides win over the config block. A value we can't
 	// parse keeps the plugin alive on the config value (see Init for

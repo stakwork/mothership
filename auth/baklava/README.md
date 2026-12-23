@@ -44,6 +44,8 @@ const step = held.passOn({
   nothing left to spend: make no token. 0 is refused, and left out means no cap.
 - `from` is rounded down to the second. More than 60 s ahead of the gateway is
   refused.
+- Every id, `agent` and `user_id` is 1 to 256 printable ASCII characters, no
+  space and no `/`. Any other is refused.
 - `pass` must be lower than the layer's before. 0 for whatever hands nothing on.
 - The org's name must match `[a-z0-9][a-z0-9._-]{0,63}`.
 - The gateway counts a layer's spend under `<first run_id>:<run_id>`, or the

@@ -3,10 +3,9 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
 
 	baklava "github.com/stakwork/baklava/go"
 
@@ -163,10 +162,13 @@ func malformedLayer(why string) *AdapterError {
 	return &AdapterError{Code: "baklava_" + string(baklava.Malformed), HTTPStatus: 401, Message: why}
 }
 
-// asLabel reads a name that ends up in logs and Redis keys.
+// label is a name the admin routes can take back (validateKillID), and that
+// cannot pass for something else in a log line.
+var label = regexp.MustCompile(`\A[!-.0-~]{1,256}\z`)
+
 func asLabel(v any) (string, bool) {
 	s, ok := v.(string)
-	return s, ok && s != "" && !strings.ContainsFunc(s, unicode.IsControl)
+	return s, ok && label.MatchString(s)
 }
 
 func asLabels(v any) ([]string, bool) {

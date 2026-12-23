@@ -39,6 +39,10 @@ code, Redis and the dashboard:
 
 A missing term is no limit, as in v2. Expiry is Baklava's own `until`.
 
+Every name (ids, agents, realms) is 1 to 256 printable ASCII characters, no
+space and no `/`: what the kill and revoke routes can take back, and nothing
+that passes for another field in a log. v2 lets anything through.
+
 There is no term for models: v2 has none. Which models a person may use is on
 their virtual key.
 
@@ -113,7 +117,8 @@ routes, and keys in the trust registry.
   nonce, a cutoff and a kill still hold, and it is due for renewal when it would
   have been. Ordinary renewals get new ids, as today. Stadeum takes from strut
   only ids of the right shape and at most 60 days, and otherwise mints a new
-  one: a strut that lies gains nothing over one that says it holds none.
+  one. A strut that lies could put one person's spending on another's counter,
+  which it can do anyway: it holds both their tokens.
 - The gateway takes only the formats its setting names.
 
 ## Settings
@@ -128,15 +133,17 @@ routes, and keys in the trust registry.
 both say so, and otherwise v2, so a box whose parts are of different ages keeps
 working.
 
-A value the gateway cannot read is logged as an error and leaves the config's,
-or v2.
+A value the gateway cannot read is logged as an error, and the config's, or v2,
+stands.
 
 ## Order
 
 Each step works with everything before it unchanged, and can stay as it is for
 as long as we like.
 
-1. **Gateway image.** Takes v2 only. Nothing changes.
+1. **Gateway image.** Takes v2 only. Nothing changes, but for "Found on the way".
+   Revoke again any single permission revoked by hand in the last 60 days: the
+   old image remembered it for 7. (Cutting a person off always lasted.)
 2. **strut image.** Can hold and pass on both. Nothing changes.
 3. **Stadeum.** Can mint both, mints v2. Nothing changes.
 4. **Gateway takes both** (`BIFROST_PLUGIN_TOKENS=both`). Nobody sends Baklava yet.
@@ -169,8 +176,11 @@ minute after Stadeum restarts), and runs that were going fail.
 
 Fixed here, for both formats, because Baklava's 60-day layers would have
 inherited it: a revoked nonce was forgotten after 7 days, and so was the spend
-of a run nobody used for 7 days, though the token lived on. Both now last as
-long as the token can.
+of a run nobody used for 7 days, though the token lived on. Both, once written by
+this image, last as long as the token can.
+
+The registry took any 32 bytes as an Ed25519 key. For some, such as all zeros,
+anybody can sign. It now refuses those.
 
 ## Baklava's code
 

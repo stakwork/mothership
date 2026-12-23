@@ -12,6 +12,7 @@ import (
 	baklava "github.com/stakwork/baklava/go"
 
 	macaroon "github.com/stakwork/mothership/auth/go"
+	"github.com/stakwork/mothership/internal/pluginctx"
 	"github.com/stakwork/mothership/internal/redisclient"
 	"github.com/stakwork/mothership/internal/trust"
 )
@@ -107,6 +108,11 @@ func TestBaklava_GoodSamples(t *testing.T) {
 			}
 			want.IAT, want.Exp = rfc3339(s.Says.Layers[0].From), rfc3339(end)
 			want.PermittedRealms = claims.PermittedRealms // for logs only
+			for _, l := range claims.Chain {
+				if parseRFC3339(l.Exp).IsZero() {
+					t.Errorf("nobody can read exp %q", l.Exp)
+				}
+			}
 			if !reflect.DeepEqual(claims, want) {
 				t.Errorf("got  %+v\nwant %+v", claims, want)
 			}
@@ -341,6 +347,43 @@ func TestBaklava_AgentBudget(t *testing.T) {
 	wantCall(t, "the budget of the agent above", other, 1, "agent_cost_exceeded")
 }
 
+// The whole hook, as a request meets it: refused when enforcing, only logged
+// when not.
+func TestBaklava_ThroughTheHook(t *testing.T) {
+	gateway(t)
+	good := textOf(t, aDelegation().baklava(t))
+	stolen := aDelegation()
+	stolen.orgPriv = mustHexBytes(strings.Repeat("00", 31) + "05")
+	bad := textOf(t, stolen.baklava(t))
+	for _, enforce := range []bool{true, false} {
+		cfg := GetConfig()
+		cfg.EnforceMacaroons, cfg.EnforceBudgets = enforce, enforce
+		SetConfigForTest(cfg)
+
+		bctx := newBifrostCtx()
+		pluginctx.SetRawMacaroon(bctx, good)
+		if sc := ApplyToLLMPre(bctx); sc != nil {
+			t.Errorf("enforce %t: a good token was refused: %+v", enforce, sc)
+		}
+		if c := pluginctx.VerifiedClaims(bctx); c == nil || c.UserID != testUserID || c.RunID != "ua_1:d_1" {
+			t.Errorf("enforce %t: claims %+v", enforce, c)
+		}
+
+		bctx = newBifrostCtx()
+		pluginctx.SetRawMacaroon(bctx, bad)
+		sc := ApplyToLLMPre(bctx)
+		if (sc != nil) != enforce {
+			t.Errorf("enforce %t: a stranger's token gave %+v", enforce, sc)
+		}
+		if sc != nil && (*sc.Error.StatusCode != 401 || *sc.Error.Error.Code != "baklava_bad_signature") {
+			t.Errorf("refused with %d %s", *sc.Error.StatusCode, *sc.Error.Error.Code)
+		}
+		if c := pluginctx.VerifiedClaims(bctx); c != nil {
+			t.Errorf("enforce %t: a stranger's claims were kept: %+v", enforce, c)
+		}
+	}
+}
+
 // ─── both formats at once ─────────────────────────────────────────────
 
 // eachFormat runs a test on one delegation written in both formats, with the
@@ -533,8 +576,9 @@ func TestTokens_WhichAreTaken(t *testing.T) {
 
 func TestTokens_Config(t *testing.T) {
 	for _, c := range []struct {
-		config, env, wantSource string
-		want                    Tokens
+		config          any
+		env, wantSource string
+		want            Tokens
 	}{
 		{"", "", "default", TokensV2},
 		{"both", "", "config", TokensBoth},
@@ -543,11 +587,14 @@ func TestTokens_Config(t *testing.T) {
 		{"", "baclava", "env-invalid", TokensV2},
 		{"both", "all", "env-invalid", TokensBoth},
 		{"all", "", "config-invalid", TokensV2},
+		{[]string{"both"}, "", "config-invalid", TokensV2},
+		{true, "both", "env", TokensBoth},
+		{nil, "", "default", TokensV2},
 	} {
 		t.Setenv("BIFROST_PLUGIN_TOKENS", c.env)
 		got, err := parseConfig(map[string]any{"tokens": c.config})
 		if err != nil || got.Tokens != c.want || got.TokensSource != c.wantSource {
-			t.Errorf("config %q, env %q: %q from %s (%v), want %q from %s",
+			t.Errorf("config %v, env %q: %q from %s (%v), want %q from %s",
 				c.config, c.env, got.Tokens, got.TokensSource, err, c.want, c.wantSource)
 		}
 	}

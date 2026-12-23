@@ -157,6 +157,8 @@ export const GOOD: { name: string; token: TokenIn }[] = [
     name: "16 layers",
     token: acme(toPerson, toStrut, ...Array.from({ length: 14 }, (_, i) => ({ holder: key(`agent ${i}`), terms: { run_id: `r${i}` } }))),
   },
+  { name: "as long as a name gets", token: lastWith({ run_id: "r".repeat(256), agent: "~!".repeat(128) }) },
+  { name: "more steps than 32 bits, and no end in sight", token: acme(toPerson, toStrut, { ...toRun, until: 2 ** 53 - 1, terms: { ...toRun.terms, max_steps: 3e9 } }) },
   { name: "begins in 60 s", token: acme(toPerson, toStrut, { ...toRun, from: NOW + 60 }) },
 ];
 
@@ -201,12 +203,19 @@ export const REFUSED: { name: string; code: string; token: string }[] = [
   { name: "zero cap in a realm", code: "baklava_unknown_term", token: token(lastWith({ realms: { acme: { max_usd_micros: 0 } } })) },
   { name: "no agents in agents", code: "baklava_unknown_term", token: token(lastWith({ agents: [] })) },
   { name: "empty agent", code: "baklava_unknown_term", token: token(lastWith({ agent: "" })) },
+  { name: "number in agents", code: "baklava_unknown_term", token: token(lastWith({ agents: ["news", 1] })) },
+  { name: "257 characters", code: "baklava_unknown_term", token: token(lastWith({ run_id: "r".repeat(257) })) },
+  { name: "space in a run_id", code: "baklava_unknown_term", token: token(lastWith({ run_id: "r org=other" })) },
+  { name: "slash in an agent", code: "baklava_unknown_term", token: token(lastWith({ agent: "a/b" })) },
+  { name: "text that runs backwards in a user_id", code: "baklava_unknown_term", token: token(acme({ ...toPerson, terms: { run_id: "ua_x", user_id: "a\u202eb" } }, toRun)) },
+  { name: "space in a realm", code: "baklava_malformed", token: token(lastWith({ realms: { "a b": {} } })) },
   { name: "line break in a run_id", code: "baklava_unknown_term", token: token(lastWith({ run_id: "r\nauth: verify ok" })) },
   { name: "no run_id", code: "baklava_malformed", token: token(lastWith({ run_id: undefined })) },
   { name: "user_id further on", code: "baklava_malformed", token: token(lastWith({ user_id: "bob@acme.test" })) },
   { name: "no user_id", code: "baklava_malformed", token: token(acme({ ...toPerson, terms: { run_id: "ua_x" } }, toRun)) },
   { name: "colon in the first run_id", code: "macaroon_malformed", token: token(acme({ ...toPerson, terms: { run_id: "ua_x:r", user_id: "x" } }, toRun)) },
   { name: "agent not allowed", code: "agent_not_permitted", token: token(acme(toPerson, { ...toStrut, terms: { ...toStrut.terms, agent: "coder" } })) },
+  { name: "agent not allowed further on", code: "agent_not_permitted", token: token(acme(toPerson, { ...toStrut, terms: { ...toStrut.terms, agents: ["news"] } }, toStep)) },
   { name: "agent left out", code: "agent_not_permitted", token: token(acme(toPerson, toRun)) },
   // One spelling.
   { name: "with padding", code: "baklava_malformed", token: `${token(usual)}=` },
