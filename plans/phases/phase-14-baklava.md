@@ -164,6 +164,14 @@ as long as we like.
 **60-day delegations** need no special care: the upkeep job re-mints whatever is
 not in the format Stadeum is set to, and people who are away are included.
 
+**If the two settings do not match**, Stadeum asks the gateway and strut what
+they take before it mints. It mints v2 where Baklava is not taken, nothing
+where v2 is not, and leaves what strut holds when nobody answers.
+
+**A run's own cap can count anew once**, when the format changes while it is
+going and its id has a space, a `/` or a letter outside ASCII: strut encodes
+those for Baklava only. The caps of its job and its person still count on.
+
 **Going back**, from any step before 8: gateway to `both` if it was at `baklava`,
 then `MOTHERSHIP_MINT=v2`, wait as in step 6 until strut lists none with `v: 3`,
 then the gateway to `v2`. *Stadeum first, gateway last*: the other way round
