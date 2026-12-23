@@ -752,8 +752,8 @@ function useStepActivity(steps: number | undefined): number | undefined {
   return seen && seen.at > 0 ? seen.at : undefined;
 }
 
-// TTL of the cost accumulator (auth/accumulator.go: clamp(exp − now +
-// 1h, 1h, 7d), refreshed on every write). -2 = no key, -1 = no expiry.
+// TTL of the cost accumulator (auth/ttl.go: what the run has left and an
+// hour, refreshed on every write). -2 = no key, -1 = no expiry.
 function fmtTTL(s: number): string {
   if (s === -2) return "—";
   if (s === -1) return "never";
@@ -761,6 +761,7 @@ function fmtTTL(s: number): string {
   const m = Math.round(s / 60);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
+  if (h >= 48) return `${Math.floor(h / 24)}d`;
   const rm = m % 60;
   return rm ? `${h}h ${rm}m` : `${h}h`;
 }

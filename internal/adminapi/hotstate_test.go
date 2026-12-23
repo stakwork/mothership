@@ -286,7 +286,7 @@ func TestRevokeNonce_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestRevokeNonce_DefaultsToCeiling_And_Validates(t *testing.T) {
+func TestRevokeNonce_DefaultsToTenYears_And_Validates(t *testing.T) {
 	srv, mr := newBudgetTestServer(t, nil)
 	const nonce = "cccc000000000000000000000000cccc"
 
@@ -295,8 +295,16 @@ func TestRevokeNonce_DefaultsToCeiling_And_Validates(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("no body: want 200, got %d", resp.StatusCode)
 	}
-	if ttl := mr.TTL("bifrost:revoke:" + nonce); ttl != 7*24*time.Hour {
-		t.Fatalf("default ttl should be the 7d ceiling, got %v", ttl)
+	if ttl := mr.TTL("bifrost:revoke:" + nonce); ttl != 10*365*24*time.Hour {
+		t.Fatalf("default ttl should be ten years, got %v", ttl)
+	}
+
+	// A delegation lasts 60 days, and so must its revocation.
+	exp := time.Now().Add(60 * 24 * time.Hour)
+	resp = bearerDo(t, srv, http.MethodPost, "/_plugin/revoke/nonce/"+nonce, `{"exp":"`+exp.UTC().Format(time.RFC3339)+`"}`)
+	resp.Body.Close()
+	if ttl := mr.TTL("bifrost:revoke:" + nonce); ttl < 60*24*time.Hour {
+		t.Fatalf("the tombstone lapses after %v, before its 60-day layer", ttl)
 	}
 
 	resp = bearerDo(t, srv, http.MethodPost, "/_plugin/revoke/nonce/not-hex", "")
