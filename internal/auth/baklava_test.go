@@ -485,6 +485,23 @@ func TestBaklava_Killed(t *testing.T) {
 	}
 }
 
+// The longest names a token may hold still make a run the routes take.
+func TestBaklava_KillsTheLongestID(t *testing.T) {
+	gateway(t)
+	ctx := context.Background()
+	d := aDelegation()
+	d.grantRun, d.run = strings.Repeat("g", 256), strings.Repeat("r", 256)
+	wantCall(t, "before", textOf(t, d.baklava(t)), 1, "")
+	id := d.grantRun + ":" + d.run
+	if st, err := GetRunState(ctx, id); err != nil || st.CostUSD != 1 {
+		t.Fatalf("state: %+v, %v", st, err)
+	}
+	if err := KillRun(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	wantCall(t, "after", textOf(t, d.baklava(t)), 1, "run_killed")
+}
+
 // ─── who may do what ──────────────────────────────────────────────────
 
 // A layer's run_id is its signer's word. Naming another person's run does

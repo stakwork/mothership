@@ -172,7 +172,9 @@ once strut holds no Baklava delegation.
 
 If Baklava itself turns out to be broken, do not wait: gateway to `v2` and
 `MOTHERSHIP_MINT=v2` together. Calls fail until the upkeep job has run (about a
-minute after Stadeum restarts), and runs that were going fail.
+minute after Stadeum restarts). A run going on at that moment fails if it calls
+a model in between; one that does not goes on in v2. Keys already given to
+machines outside hold a Baklava token: they fail until asked for again.
 
 ## Found on the way
 
@@ -180,6 +182,9 @@ Fixed here, for both formats, because Baklava's 60-day layers would have
 inherited it: a revoked nonce was forgotten after 7 days, and so was the spend
 of a run nobody used for 7 days, though the token lived on. Both, once written by
 this image, last as long as the token can.
+
+A run whose own id was over 216 characters could spend but not be killed or
+looked up: the routes took 256 with the grant's id in front. They take 513.
 
 The registry took any 32 bytes as an Ed25519 key. For some, such as all zeros,
 anybody can sign. It now refuses those.
