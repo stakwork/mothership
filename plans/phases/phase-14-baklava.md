@@ -199,6 +199,7 @@ anybody can sign. It now refuses those.
 
 ## Baklava's code
 
-`third_party/baklava` is a copy of one commit, never edited here: the repo is
-private, so the image build and CI could not fetch it. This repo is public, so
-**pushing the copy publishes Baklava's source.**
+`third_party/baklava` is a copy of one commit, never edited here: its repo was
+private when this was built, so the image build and CI could not fetch it. It is
+public now, but its npm package is not published. Once it is, normal
+dependencies replace the copy.

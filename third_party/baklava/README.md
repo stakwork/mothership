@@ -4,8 +4,8 @@
 `3ac59c83972ae4f0034c443ba41ff28922cf3279`. **Never change it here:** change it
 there, then copy again.
 
-It is a copy because that repo is private: the image build and CI could not
-fetch it. Once it is public, a normal dependency replaces all of this.
+It is a copy because that repo was private at the time, and its npm package is
+not published. Once it is, normal dependencies replace all of this.
 
 | Here | There | |
 | --- | --- | --- |
