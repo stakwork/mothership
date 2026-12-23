@@ -132,7 +132,7 @@ func TestAccumulate_GrantIsALayer(t *testing.T) {
 	if got := mr.HGet("bifrost:cost:run:ua_grant", "total"); got != "0.25" {
 		t.Errorf("cost:run:ua_grant = %q, want 0.25", got)
 	}
-	// A month out, and kept that long.
+	// A month out, and kept that long: its cap must not start over.
 	if got, want := mr.TTL("bifrost:cost:run:ua_grant"), 30*24*time.Hour+23*time.Hour+55*time.Minute; got != want {
 		t.Errorf("cost:run:ua_grant TTL = %s, want %s", got, want)
 	}
@@ -146,8 +146,8 @@ func TestAccumulate_GrantIsALayer(t *testing.T) {
 	}
 }
 
-// A layer that says it lasts longer than the one it stands on does not,
-// and neither do its counters.
+// A layer that says it lasts longer than the one it stands on does not:
+// a holder cannot fill Redis with counters that outlive the org's grant.
 func TestAccumulate_CounterEndsWithTheLayerBelow(t *testing.T) {
 	mr := newMiniRedis(t)
 	claims := chainClaims(

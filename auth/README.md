@@ -6,6 +6,7 @@ governance. Sibling implementations that agree byte for byte:
 ```
 auth/
 ├── fixtures/   ← source-of-truth test vectors (JSON; language-neutral)
+├── baklava/    ← the format meant to replace this one: its README has all of it
 ├── go/         ← verifier + signer (used by the internal/auth/ adapter)
 └── ts/         ← signer + attenuator + verifier (published as `gatekey` on npm)
 ```

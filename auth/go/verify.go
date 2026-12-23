@@ -75,7 +75,11 @@ func VerifyJSON(raw []byte, policy Policy, now time.Time) (*Claims, error) {
 	if !proofMatches(*key, t.Proof) {
 		return nil, newError(ErrInvalidProof, "proof is not the private key of the last block's next_key")
 	}
-	return claimsOf(t), nil
+	chain := make([]Caveats, len(t.Blocks))
+	for i, b := range t.Blocks {
+		chain[i] = b.Caveats
+	}
+	return ClaimsOf(t.OrgID, chain), nil
 }
 
 // ─── signatures ───────────────────────────────────────────────────────
@@ -119,21 +123,22 @@ func proofMatches(key PubKey, proofHex string) bool {
 
 // ─── claims ───────────────────────────────────────────────────────────
 
-func claimsOf(t Token) *Claims {
-	first := t.Blocks[0].Caveats
-	last := t.Blocks[len(t.Blocks)-1].Caveats
+// ClaimsOf puts together what the gateway enforces from a verified
+// chain, block 0 first. It checks nothing. Exported for the gateway's
+// Baklava tokens, whose layers say the same things.
+func ClaimsOf(orgID string, chain []Caveats) *Claims {
+	first, last := chain[0], chain[len(chain)-1]
 	c := &Claims{
-		OrgID:  t.OrgID,
+		OrgID:  orgID,
 		UserID: first.UserID,
 		RunID:  last.RunID,
 		IAT:    first.IAT,
 		Exp:    first.Exp,
-		Chain:  make([]ChainLayer, 0, len(t.Blocks)),
-		Nonces: make([]string, 0, len(t.Blocks)),
+		Chain:  make([]ChainLayer, 0, len(chain)),
+		Nonces: make([]string, 0, len(chain)),
 	}
 	var realms map[string]bool
-	for _, b := range t.Blocks {
-		cv := b.Caveats
+	for _, cv := range chain {
 		if cv.Agent != "" {
 			c.AgentName = cv.Agent
 			c.Lineage = append(c.Lineage, cv.Agent)

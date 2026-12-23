@@ -457,6 +457,12 @@ with a macaroon-aware policy.
 
 **For `cost:run`, `steps:run`, `tools:run` (per-run keys):**
 
+> **Changed in phase 14: no 7d ceiling.** Delegations now last 60 days, so a
+> run idle for a week started its cap over, and a revoked nonce worked again
+> a week after it was revoked. A key now lasts as long as its layer can be
+> used, plus the hour. A layer ends with the ones it stands on, so the org's
+> own block 0 bounds Redis's memory. Every `7d` below is the old rule.
+
 ```
 TTL = max(exp - now, 0) + 1h
 ```

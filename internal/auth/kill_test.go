@@ -157,7 +157,7 @@ func TestKillAgent_RoundTrip(t *testing.T) {
 func TestKill_Validation(t *testing.T) {
 	_ = newMiniRedis(t)
 	ctx := context.Background()
-	for _, bad := range []string{"", "has space", "a/b", string(make([]byte, 300))} {
+	for _, bad := range []string{"", "has space", "a/b", string(make([]byte, maxKillID+1))} {
 		if err := KillRun(ctx, bad); err == nil {
 			t.Errorf("KillRun(%q): want validation error", bad)
 		}

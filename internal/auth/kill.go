@@ -244,6 +244,10 @@ func GetAgentState(ctx context.Context, name, fallbackWindow string, now time.Ti
 	return st, nil
 }
 
+// maxKillID fits the longest id a Baklava token gives a run: two names of
+// 256, the grant's and the run's own, and the colon scopeRunIDs puts between.
+const maxKillID = 256 + 1 + 256
+
 // validateKillID rejects ids that would produce a malformed or
 // surprising Redis key: empty, absurdly long, or containing
 // whitespace / path separators (which would also have been mangled
@@ -252,8 +256,8 @@ func validateKillID(field, v string) error {
 	switch {
 	case v == "":
 		return fmt.Errorf("%s is required", field)
-	case len(v) > 256:
-		return fmt.Errorf("%s too long (%d > 256)", field, len(v))
+	case len(v) > maxKillID:
+		return fmt.Errorf("%s too long (%d > %d)", field, len(v), maxKillID)
 	case strings.ContainsAny(v, " \t\r\n/"):
 		return fmt.Errorf("%s contains whitespace or '/'", field)
 	}
