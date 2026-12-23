@@ -108,10 +108,12 @@ routes, and keys in the trust registry.
 - Both end in the same `Claims`, so there is one revocation check, one kill
   check, one cap check and one set of counters.
 - When Stadeum moves a person's delegation from one format to the other it is
-  **the same delegation**: same run ids, nonces, start, end and ceiling. So what
-  was spent stays spent, a revoked nonce, a cutoff and a kill still hold, and it
-  is due for renewal when it would have been. Ordinary renewals get new ids, as
-  today.
+  **the same delegation**: same run ids, nonces, start and end, as strut reports
+  them, and Stadeum's own ceiling. So what was spent stays spent, a revoked
+  nonce, a cutoff and a kill still hold, and it is due for renewal when it would
+  have been. Ordinary renewals get new ids, as today. Stadeum takes from strut
+  only ids of the right shape and at most 60 days, and otherwise mints a new
+  one: a strut that lies gains nothing over one that says it holds none.
 - The gateway takes only the formats its setting names.
 
 ## Settings
