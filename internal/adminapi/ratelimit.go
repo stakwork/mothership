@@ -27,11 +27,10 @@ const maxLoginAttempts = 10
 // enumeration oracle (an attacker can probe which usernames are
 // valid by triggering locks).
 //
-// All operations are best-effort: if Redis is unreachable, allow()
-// returns true and increment() / reset() log and move on. The login
-// handler is still gated by the constant-time password check so a
-// degraded limiter doesn't unlock the door, it only removes the
-// extra friction.
+// allow() and recordFailure() return an error when Redis cannot be read
+// or written, and the login handler then answers 503 whatever the
+// password was: no login can succeed anyway, since sessions live in the
+// same Redis. reset() logs and moves on.
 type loginLimiter struct {
 	client *redis.Client // may be nil ⇒ limiter disabled (always allows)
 }
@@ -42,45 +41,43 @@ func newLoginLimiter() *loginLimiter {
 
 // allow reports whether the given IP is currently under the failure
 // limit. If false, returns the remaining TTL (for Retry-After).
-func (l *loginLimiter) allow(ctx context.Context, ip string) (ok bool, retryAfter time.Duration) {
+func (l *loginLimiter) allow(ctx context.Context, ip string) (ok bool, retryAfter time.Duration, err error) {
 	if l == nil || l.client == nil || ip == "" {
-		return true, 0
+		return true, 0, nil
 	}
 	key := redisclient.Key("login_attempts:" + ip)
 	val, err := l.client.Get(ctx, key).Result()
 	if err == redis.Nil {
-		return true, 0
+		return true, 0, nil
 	}
 	if err != nil {
-		pluginlog.Warnf("ratelimit: get %s: %v", key, err)
-		return true, 0
+		return false, 0, err
 	}
 	n, _ := strconv.Atoi(val)
 	if n < maxLoginAttempts {
-		return true, 0
+		return true, 0, nil
 	}
 	ttl, err := l.client.TTL(ctx, key).Result()
 	if err != nil || ttl < 0 {
 		ttl = loginAttemptWindow
 	}
-	return false, ttl
+	return false, ttl, nil
 }
 
 // recordFailure bumps the counter and ensures the TTL is set. INCR
 // followed by EXPIRE-only-on-first-hit is the textbook pattern; we
 // use EXPIRE unconditionally because the cost of an extra command
 // is negligible against the simplicity of not having to read-modify.
-func (l *loginLimiter) recordFailure(ctx context.Context, ip string) {
+func (l *loginLimiter) recordFailure(ctx context.Context, ip string) error {
 	if l == nil || l.client == nil || ip == "" {
-		return
+		return nil
 	}
 	key := redisclient.Key("login_attempts:" + ip)
 	pipe := l.client.Pipeline()
 	pipe.Incr(ctx, key)
 	pipe.Expire(ctx, key, loginAttemptWindow)
-	if _, err := pipe.Exec(ctx); err != nil {
-		pluginlog.Warnf("ratelimit: incr %s: %v", key, err)
-	}
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 // reset clears the counter for a successful login so a user who

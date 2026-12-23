@@ -75,8 +75,9 @@
 // Observability mode
 // ------------------
 // When redisclient.Client() returns nil (BIFROST_PLUGIN_REDIS_URL
-// unset or unreachable at startup), the revocation pipeline is
-// skipped. Signature verification still runs. Phase-6 "Failure modes"
-// names this state explicitly — auth correctness is preserved without
-// Redis; revocation enforcement is the piece that requires it.
+// unset), the revocation pipeline is skipped. Signature verification
+// still runs. Phase-6 "Failure modes" names this state explicitly —
+// auth correctness is preserved without Redis; revocation enforcement
+// is the piece that requires it. A Redis that is configured but away,
+// at startup or later, is not this mode: calls are refused.
 package auth

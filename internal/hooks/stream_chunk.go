@@ -9,13 +9,12 @@ import (
 )
 
 // StreamChunk is the body of HTTPTransportStreamChunkHook. It fires
-// once per streamed chunk. PostLLMHook does NOT carry usage for
-// streaming responses, so accounting for streams (the usage rollups,
-// and the phase-6 accumulators when a macaroon verified) lives here.
-// Which chunk carries the usage depends on the request type — see
-// streamCallUsage. MarkAccounted guards the "provider emits
-// usage on more than one chunk" case — first accountable chunk
-// wins, and a second one is ignored rather than double-counted.
+// once per chunk written to the client. LLMPost has seen the chunk
+// before, and accounts the stream (the usage rollups, and the phase-6
+// accumulators when a macaroon verified) on the last one; this accounts
+// a stream it did not. Which chunk carries the usage depends on the
+// request type — see streamCallUsage. MarkAccounted keeps the two, and
+// a provider that emits usage on more than one chunk, to one count.
 //
 // Chat-stream tool-call names arrive as per-chunk deltas that would
 // need cross-chunk assembly to reconstruct, so chat streams feed no
@@ -45,11 +44,11 @@ func StreamChunk(
 			dims[pluginctx.DimAgentName],
 			chunk.BifrostError.Error,
 		)
-		// A stream that died still burned a call slot: count the
-		// step with zero cost (any partial usage was never
-		// delivered on a final chunk).
+		// A stream that died still burned a call slot, and the
+		// tokens the provider had processed.
 		if pluginctx.MarkAccounted(ctx) {
-			account(ctx, errorCallUsage(callUsage{}, &chunk.BifrostError.ExtraFields), 0, tlog.StatusError)
+			call := errorCallUsage(callUsage{}, &chunk.BifrostError.ExtraFields)
+			account(ctx, call, callCost(ctx, call, dims), tlog.StatusError)
 		}
 		return chunk, nil
 	}
@@ -61,7 +60,7 @@ func StreamChunk(
 	// A text chunk without tokens carries nothing to bill. An image's
 	// completed event is billed whatever its tokens: a model priced
 	// per image reports none.
-	if call.usage.TotalTokens == 0 && call.image == nil {
+	if call.usage.TotalTokens == 0 && call.media == nil {
 		return chunk, nil
 	}
 	if !pluginctx.MarkAccounted(ctx) {
@@ -114,26 +113,32 @@ func streamCallUsage(chunk *schemas.BifrostStreamChunk) callUsage {
 			provider: extraFieldsProvider(&chat.ExtraFields),
 		}
 	case chunk.BifrostResponsesStreamResponse != nil:
-		sr := chunk.BifrostResponsesStreamResponse
-		if sr.Response == nil || !isTerminalResponsesEvent(sr.Type) {
-			return callUsage{}
-		}
-		// Routing lives on the chunk; fall back to the nested
-		// response's block only when the chunk carries none.
-		ef := &sr.ExtraFields
-		if extraFieldsProvider(ef) == "" && ef.ResolvedModelUsed == "" {
-			ef = &sr.Response.ExtraFields
-		}
-		return responsesCallUsage(sr.Response, ef)
+		return responsesStreamCallUsage(chunk.BifrostResponsesStreamResponse)
 	case chunk.BifrostImageGenerationStreamResponse != nil:
-		img := chunk.BifrostImageGenerationStreamResponse
-		if !isImageStreamCompleted(img.Type) {
-			return callUsage{}
-		}
-		resp := &schemas.BifrostResponse{ImageGenerationStreamResponse: img}
-		return imageCallUsage(resp, img.Usage, "", &img.ExtraFields)
+		return imageStreamCallUsage(chunk.BifrostImageGenerationStreamResponse)
 	}
 	return callUsage{}
+}
+
+func responsesStreamCallUsage(sr *schemas.BifrostResponsesStreamResponse) callUsage {
+	if sr.Response == nil || !isTerminalResponsesEvent(sr.Type) {
+		return callUsage{}
+	}
+	// Routing lives on the chunk; fall back to the nested
+	// response's block only when the chunk carries none.
+	ef := &sr.ExtraFields
+	if extraFieldsProvider(ef) == "" && ef.ResolvedModelUsed == "" {
+		ef = &sr.Response.ExtraFields
+	}
+	return responsesCallUsage(sr.Response, ef)
+}
+
+func imageStreamCallUsage(img *schemas.BifrostImageGenerationStreamResponse) callUsage {
+	if !isImageStreamCompleted(img.Type) {
+		return callUsage{}
+	}
+	resp := &schemas.BifrostResponse{ImageGenerationStreamResponse: img}
+	return imageCallUsage(resp, img.Usage, "", &img.ExtraFields)
 }
 
 // isTerminalResponsesEvent reports whether a Responses stream event

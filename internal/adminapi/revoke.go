@@ -35,7 +35,7 @@ import (
 // revoked; the tombstone's TTL is derived from it (phase-6: "TTL =
 // layer.exp"). Omitted ⇒ ten years: the gateway does not know when the
 // layer ends, and a tombstone that goes first brings it back.
-// `before` defaults to now.
+// `before` defaults to now; a user's cutoff never expires.
 
 const (
 	revokePrefixPath = "/_plugin/revoke/"

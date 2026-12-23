@@ -2,8 +2,11 @@ package adminapi
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/stakwork/mothership/internal/auth"
 	"github.com/stakwork/mothership/internal/pluginlog"
@@ -24,7 +27,7 @@ import (
 //
 // All cookie-or-bearer: the operator dashboard drives these from a
 // session cookie (with the CSRF header on mutations); Hive uses the
-// bearer. Redis unconfigured ⇒ 503, same as the session store.
+// bearer. Redis unconfigured or away ⇒ 503, same as the session store.
 
 // KillRunResponse is the wire shape for POST /_plugin/runs/:id/kill.
 type KillRunResponse struct {
@@ -243,16 +246,20 @@ func (h *hotStateHandlers) agentState(w http.ResponseWriter, r *http.Request, na
 }
 
 // writeHotStateErr maps auth-package errors onto HTTP: Redis
-// unconfigured ⇒ 503 (operator can retry once the link is up),
-// anything else ⇒ 400. The auth helpers only return validation
-// errors and Redis errors; a Redis I/O failure also lands on 400
-// here rather than 500 because the message is safe to show and
-// retrying is the right move either way.
+// unconfigured or not answering ⇒ 503 (the caller can retry once the
+// link is up), anything else ⇒ 400: the auth helpers only return Redis
+// errors and validation errors.
 func writeHotStateErr(w http.ResponseWriter, err error, op string) {
 	if errors.Is(err, auth.ErrRedisUnavailable) {
 		http.Error(w, "redis not configured", http.StatusServiceUnavailable)
 		return
 	}
 	pluginlog.Warnf("adminapi: %s: %v", op, err)
+	var netErr net.Error // a timeout too
+	var redisErr redis.Error
+	if errors.As(err, &netErr) || errors.As(err, &redisErr) {
+		http.Error(w, "redis unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	http.Error(w, err.Error(), http.StatusBadRequest)
 }

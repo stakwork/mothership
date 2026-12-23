@@ -52,12 +52,11 @@ const pipelineTimeout = 500 * time.Millisecond
 // operator chose to stop the run).
 //
 // Observability mode: when redisclient.Client() returns nil (no
-// REDIS_URL configured, or startup ping failed), CheckRevocations
-// returns nil — the adapter still verifies signatures and stamps
-// claims, it just skips the Redis-backed authoritative-revocation
-// step. This matches the phase-6 contract: "verify signatures and
-// stamp claims" works without Redis; revocation enforcement is the
-// piece that requires it.
+// REDIS_URL configured), CheckRevocations returns nil — the adapter
+// still verifies signatures and stamps claims, it just skips the
+// Redis-backed authoritative-revocation step. This matches the phase-6
+// contract: "verify signatures and stamp claims" works without Redis;
+// revocation enforcement is the piece that requires it.
 //
 // Redis errors: per phase-6 "Failure modes", fail-closed during
 // PreHook. We surface a synthetic AdapterError with

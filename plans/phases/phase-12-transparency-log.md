@@ -234,7 +234,7 @@ skipped when `req.Body` is empty so the leaf carries `null` (see
 
 ```
 LLMPost   (existing gate: claims != nil && MarkAccounted; both the
-           hadResp && !isStreamRequest path and the hadErr path)
+           hadResp path, on a stream's last chunk, and the hadErr path)
   → auth.ApplyToLLMPost(...)              phase 6, unchanged
   → tlog.Append(leaf)                     new; synchronous, under the mutex
 

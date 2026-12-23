@@ -30,7 +30,7 @@
 // operator override and the air-gapped fallback.
 //
 // This catalog keeps per-token text rates only. An image call is
-// priced in the hook layer (hooks.imageCost): the provider's cost,
+// priced in the hook layer (hooks.mediaCost): the provider's cost,
 // else Bifrost's own model catalog through ctx.CalculateCost, which
 // reads the datasheet's image rates.
 package pricing

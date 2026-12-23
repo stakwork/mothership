@@ -98,7 +98,12 @@ func (h *loginHandlers) login(w http.ResponseWriter, r *http.Request) {
 
 	// Rate-limit check before the password compare so a flood of
 	// attempts can't burn CPU on constant-time compares.
-	if ok, retry := h.limiter.allow(ctx, ip); !ok {
+	ok, retry, err := h.limiter.allow(ctx, ip)
+	if err != nil {
+		loginUnavailable(w, err)
+		return
+	}
+	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())))
 		writeError(w, http.StatusTooManyRequests, "too_many_login_attempts",
 			"too many failed login attempts; try again later")
@@ -117,7 +122,10 @@ func (h *loginHandlers) login(w http.ResponseWriter, r *http.Request) {
 	userMatch := subtle.ConstantTimeCompare([]byte(user), []byte(h.adminUser))
 	passMatch := subtle.ConstantTimeCompare([]byte(pass), []byte(h.adminPass))
 	if userMatch != 1 || passMatch != 1 {
-		h.limiter.recordFailure(ctx, ip)
+		if err := h.limiter.recordFailure(ctx, ip); err != nil {
+			loginUnavailable(w, err)
+			return
+		}
 		// Match the canonical "wrong password" body the SPA can
 		// detect without parsing — generic 401 with an error code
 		// it recognises.
@@ -127,9 +135,7 @@ func (h *loginHandlers) login(w http.ResponseWriter, r *http.Request) {
 
 	id, _, err := h.store.Create(ctx, user)
 	if err != nil {
-		pluginlog.Errf("adminapi: login create: %v", err)
-		writeError(w, http.StatusServiceUnavailable, "session_store_unavailable",
-			"could not create session")
+		loginUnavailable(w, err)
 		return
 	}
 
@@ -139,6 +145,14 @@ func (h *loginHandlers) login(w http.ResponseWriter, r *http.Request) {
 
 	setSessionCookie(w, r, id)
 	writeJSON(w, http.StatusOK, LoginResponse{User: user})
+}
+
+// loginUnavailable is the one answer while Redis cannot be read or
+// written, right password or wrong.
+func loginUnavailable(w http.ResponseWriter, err error) {
+	pluginlog.Errf("adminapi: login: %v", err)
+	writeError(w, http.StatusServiceUnavailable, "session_store_unavailable",
+		"could not create session")
 }
 
 // logout handles POST /_plugin/logout. Idempotent — calling without

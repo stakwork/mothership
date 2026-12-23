@@ -13,19 +13,18 @@ import (
 )
 
 // LLMPost is the body of PostLLMHook. It fires after the upstream
-// provider call (or after a short-circuit). For STREAMING requests
-// this fires once when the response is set up — usage arrives on the
-// final chunk instead, so streaming accounting lives in StreamChunk
-// and this function skips it (see the request-type gate below).
+// provider call (or after a short-circuit). For STREAMING requests it
+// fires on every chunk, and the call is accounted on the last one
+// (streamEnded), which carries the usage. Bifrost reaches it whether or
+// not the client is still reading, and bills its own budgets there.
 //
 // Every completed call is counted into the usage rollups
 // (internal/stats), macaroon or not. Phase-6 accounting: when a
 // verified macaroon stamped claims on the context, it also feeds the
 // Redis accumulators
 // (cost:run / steps:run / cost:agent / tools:run) through
-// auth.ApplyToLLMPost. An errored call accounts cost=0 but still
-// counts the step — the run burned a call slot even if the provider
-// returned nothing billable.
+// auth.ApplyToLLMPost. An errored call counts the step, and costs what
+// the provider billed before it failed (errorCallUsage), often nothing.
 //
 // Phase-12 transparency log: the same two sites, under the same
 // gate, append one leaf per call (appendTlogLeaf). Errored calls get
@@ -44,8 +43,11 @@ func LLMPost(
 	)
 
 	// Pull usage/cost from whichever response shape the provider
-	// populated (Chat, Responses or an image — see callUsageOf).
+	// populated — see callUsageOf.
 	call := callUsageOf(resp)
+	if hadErr {
+		call = errorCallUsage(call, &bifrostErr.ExtraFields)
+	}
 	var (
 		tokens      pricing.Usage
 		totalTokens int
@@ -56,17 +58,16 @@ func LLMPost(
 	}
 
 	// Accounting (account: rollups always, accumulators and tlog when
-	// a macaroon verified). Streaming requests are accounted on their
-	// final usage-bearing chunk (StreamChunk), not here — this firing
-	// has no usage yet. MarkAccounted keeps the two sites from ever
-	// both counting the same call.
+	// a macaroon verified). MarkAccounted keeps this site and
+	// StreamChunk from ever both counting the same call.
 	costUSD := 0.0
 	switch {
 	case hadErr:
 		if pluginctx.MarkAccounted(ctx) {
-			account(ctx, errorCallUsage(call, &bifrostErr.ExtraFields), 0, tlog.StatusError)
+			costUSD = callCost(ctx, call, dims)
+			account(ctx, call, costUSD, tlog.StatusError)
 		}
-	case hadResp && !isStreamRequest(resp):
+	case hadResp && (!isStreamRequest(resp) || streamEnded(ctx)):
 		if pluginctx.MarkAccounted(ctx) {
 			costUSD = callCost(ctx, call, dims)
 			account(ctx, call, costUSD, tlog.StatusOK)
@@ -90,9 +91,15 @@ func LLMPost(
 	return resp, bifrostErr, nil
 }
 
+// streamEnded reports whether the chunk in hand is the stream's last.
+func streamEnded(ctx *schemas.BifrostContext) bool {
+	ended, _ := ctx.Value(schemas.BifrostContextKeyStreamEndIndicator).(bool)
+	return ended
+}
+
 // isStreamRequest reports whether the response belongs to a
 // streaming request type ("chat_completion_stream", etc.), whose
-// usage is delivered on the final chunk rather than here.
+// usage is delivered on the final chunk.
 func isStreamRequest(resp *schemas.BifrostResponse) bool {
 	ef := resp.GetExtraFields()
 	if ef == nil {
@@ -113,8 +120,10 @@ func isStreamRequest(resp *schemas.BifrostResponse) bool {
 //     the Anthropic SDK lands here — with ChatResponse nil.
 //   - Image (RequestType "image_generation[_stream]", "image_edit…",
 //     "image_variation"): usage as ImageUsage, mapped onto the chat
-//     shape for the log line, with the response kept in image for
-//     the catalog to price (imageCallUsage, imageCost).
+//     shape for the log line, with the response kept in media for
+//     the catalog to price (imageCallUsage, mediaCost).
+//   - Everything else that bills (embeddings, audio, rerank, …): see
+//     otherCallUsage.
 //
 // Everything downstream (callCost, the accumulator, the log line)
 // reads this struct and never touches the raw shapes again.
@@ -123,14 +132,15 @@ type callUsage struct {
 	model    string // resolved model, falling back to the wire model
 	provider string // Bifrost provider id that served the call
 	tools    []string
-	// image is the response of an image call, as Bifrost's model
-	// catalog prices it; nil for a text call.
-	image *schemas.BifrostResponse
+	// media is the response of an image, audio or other call that is not
+	// billed as text tokens, as Bifrost's model catalog prices it; nil
+	// for a text call.
+	media *schemas.BifrostResponse
 }
 
-// callUsageOf picks whichever shape a non-streaming BifrostResponse
-// carries. Zero value (nil usage) for nil, for a shape without
-// usage, or for the streaming set-up firing.
+// callUsageOf picks whichever shape a BifrostResponse carries: a whole
+// response or a stream's chunk. Nil usage for nil, for a shape without
+// usage, or for a chunk that is not the accountable one.
 func callUsageOf(resp *schemas.BifrostResponse) callUsage {
 	switch {
 	case resp == nil:
@@ -139,11 +149,15 @@ func callUsageOf(resp *schemas.BifrostResponse) callUsage {
 		return chatCallUsage(resp.ChatResponse)
 	case resp.ResponsesResponse != nil:
 		return responsesCallUsage(resp.ResponsesResponse, &resp.ResponsesResponse.ExtraFields)
+	case resp.ResponsesStreamResponse != nil:
+		return responsesStreamCallUsage(resp.ResponsesStreamResponse)
 	case resp.ImageGenerationResponse != nil:
 		img := resp.ImageGenerationResponse
 		return imageCallUsage(resp, img.Usage, img.Model, &img.ExtraFields)
+	case resp.ImageGenerationStreamResponse != nil:
+		return imageStreamCallUsage(resp.ImageGenerationStreamResponse)
 	}
-	return callUsage{}
+	return otherCallUsage(resp)
 }
 
 func chatCallUsage(chat *schemas.BifrostChatResponse) callUsage {
@@ -208,11 +222,11 @@ func tokensOf(u *schemas.BifrostLLMUsage) pricing.Usage {
 	return t
 }
 
-// callCost turns one call into dollars: an image call through
-// imageCost, every other call through resolveCost.
+// callCost turns one call into dollars: a media call through
+// mediaCost, every other call through resolveCost.
 func callCost(ctx *schemas.BifrostContext, call callUsage, dims map[string]string) float64 {
-	if call.image != nil {
-		return imageCost(ctx, call, dims)
+	if call.media != nil {
+		return mediaCost(ctx, call, dims)
 	}
 	return resolveCost(call, dims)
 }

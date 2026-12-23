@@ -203,7 +203,7 @@ func TestLLMPost_Image_Unpriced(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		if !strings.Contains(logs, `accounting: no price for image call provider="openai" model="mystery-image"`) {
+		if !strings.Contains(logs, `accounting: no price for image_generation provider="openai" model="mystery-image"`) {
 			t.Fatalf("%s: missing the unpriced image line; got:\n%s", name, logs)
 		}
 		waitForAccounting(t, mr, 0, nil)
