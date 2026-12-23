@@ -197,6 +197,23 @@ config, logs) require HTTP Basic auth. Inference endpoints (`/v1/*`,
 (`enforce_auth_on_inference: true` in config.json's `client` block);
 existing agents pass one already.
 
+### Token formats
+
+Beside the virtual key a call carries a signed permission in `x-macaroon`
+([`auth/`](./auth/README.md)). `BIFROST_PLUGIN_TOKENS` says which formats count:
+
+| Value | |
+| --- | --- |
+| `v2` (default) | macaroon v2, [phase 13](./plans/phases/phase-13-signed-block-chain.md) |
+| `both` | v2 and Baklava |
+| `baklava` | Baklava only |
+
+Baklava ([phase 14](./plans/phases/phase-14-baklava.md)) is an unreviewed draft.
+The order in which to switch, and how to go back, is there: going back from
+`both` in the wrong order refuses every token in use. The boot line shows the
+value in force and where it came from; `GET /_plugin/trust/status` lists the
+formats.
+
 ### Realtime endpoints are blocked at the wrapper
 
 The wrapper refuses bifrost's realtime routes (`/realtime`,

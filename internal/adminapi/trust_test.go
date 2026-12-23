@@ -12,6 +12,7 @@ import (
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 
+	"github.com/stakwork/mothership/internal/auth"
 	"github.com/stakwork/mothership/internal/trust"
 )
 
@@ -148,6 +149,29 @@ func TestTrust_Status_Empty(t *testing.T) {
 	decode(t, resp, &got)
 	if got.Claimed || got.OrgCount != 0 {
 		t.Fatalf("expected empty: %+v", got)
+	}
+}
+
+// Whoever mints reads which token formats this gateway takes.
+func TestTrust_Status_Tokens(t *testing.T) {
+	srv, _ := newTestServer(t)
+	defer srv.Close()
+	before := auth.GetConfig()
+	defer auth.SetConfigForTest(before)
+
+	for tokens, want := range map[auth.Tokens]string{"": "v2", auth.TokensBoth: "v2 baklava", auth.TokensBaklava: "baklava"} {
+		cfg := before
+		cfg.Tokens = tokens
+		auth.SetConfigForTest(cfg)
+		resp := do(t, srv, http.MethodGet, "/_plugin/trust/status", nil, true)
+		var got struct {
+			OrgCount *int `json:"org_count"`
+			Tokens   []string
+		}
+		decode(t, resp, &got)
+		if strings.Join(got.Tokens, " ") != want || got.OrgCount == nil {
+			t.Errorf("%q: %+v, want tokens %q beside the registry's status", tokens, got, want)
+		}
 	}
 }
 

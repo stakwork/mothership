@@ -81,6 +81,9 @@ services:
       # other than 1/true/yes/on or 0/false/no/off is logged at ERROR
       # and ignored (boot line shows source=env-invalid).
       BIFROST_PLUGIN_ENFORCE_MACAROONS: ${BIFROST_PLUGIN_ENFORCE_MACAROONS:-}
+      # Which token formats it takes: v2 (the default), both or baklava.
+      # Baklava is a draft: plans/phases/phase-14-baklava.md.
+      BIFROST_PLUGIN_TOKENS: ${BIFROST_PLUGIN_TOKENS:-}
       # PRODUCTION=1 forces the `Secure` attribute on the session
       # cookie regardless of the request scheme. Leave unset in dev
       # so localhost HTTP can keep its cookie; flip to 1 behind a

@@ -18,6 +18,9 @@ name: Checks
 #     the regenerated types.ts no longer satisfies.
 #   - auth-ts: type-checks and tests gatekey (auth/ts) against the
 #     fixtures it shares with the Go verifier.
+#   - baklava: the copy of Baklava is what its README says, and
+#     auth/baklava's TypeScript takes and refuses the samples the Go
+#     verifier does.
 
 on:
   pull_request:
@@ -131,6 +134,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+  baklava:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: auth/baklava
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: The copy is what it says
+        run: ../../third_party/baklava/check.sh
 
       - name: Install
         run: npm install --no-audit --no-fund

@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	baklava "github.com/stakwork/baklava/go"
 
 	macaroon "github.com/stakwork/mothership/auth/go"
 	"github.com/stakwork/mothership/internal/trust"
@@ -55,30 +58,35 @@ func (e *AdapterError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
 }
 
-// Verify is the adapter's single entry point. Takes the wire-format
-// macaroon (base64url string from the x-macaroon header), the trust
-// registry to look up the org's policy in, and the current time;
-// returns verified claims or an *AdapterError with a stable Code.
+// Verify is the adapter's single entry point. Takes the token (the
+// x-macaroon header), the trust registry to look up the org's policy
+// in, and the current time; returns verified claims or an *AdapterError
+// with a stable Code.
+//
+// The token's first characters say its format: `bklv1_` is Baklava's,
+// anything else is read as a v2 macaroon. The format must be one this
+// gateway takes (Config.Tokens).
 //
 // Verify does NOT touch Redis. Revocation checks live in
 // CheckRevocations (revocation.go) and run AFTER the signature
 // verifies, so an unsigned-but-revoked macaroon still gets the right
 // rejection reason ("invalid signature" beats "revoked"). The hook
 // orchestration in enforcement.go composes the two.
-func Verify(macaroonB64 string, registry *trust.Registry, now time.Time) (*macaroon.Claims, *AdapterError) {
-	if macaroonB64 == "" {
+func Verify(token string, registry *trust.Registry, now time.Time) (*macaroon.Claims, *AdapterError) {
+	if token == "" {
 		return nil, ErrMissingMacaroon
 	}
-
-	orgID, raw, err := peekOrgID(macaroonB64)
-	if err != nil {
+	format, verify := FormatV2, verifyV2
+	if strings.HasPrefix(token, baklava.Prefix) {
+		format, verify = FormatBaklava, verifyBaklava
+	}
+	if !slices.Contains(GetConfig().Tokens.Formats(), format) {
 		return nil, &AdapterError{
-			Code:       string(macaroon.ErrMacaroonMalformed),
+			Code:       "token_format_not_accepted",
 			HTTPStatus: 401,
-			Message:    fmt.Sprintf("malformed macaroon: %v", err),
+			Message:    fmt.Sprintf("this gateway does not take %s tokens", format),
 		}
 	}
-
 	if registry == nil {
 		// The plugin can be brought up in test setups without a
 		// registry (admin server tests, fixture loaders). Refusing
@@ -88,6 +96,25 @@ func Verify(macaroonB64 string, registry *trust.Registry, now time.Time) (*macar
 			Code:       "trust_registry_unavailable",
 			HTTPStatus: 401,
 			Message:    "trust registry not configured",
+		}
+	}
+	claims, err := verify(token, registry, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := scopeRunIDs(claims); err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
+func verifyV2(macaroonB64 string, registry *trust.Registry, now time.Time) (*macaroon.Claims, *AdapterError) {
+	orgID, raw, err := peekOrgID(macaroonB64)
+	if err != nil {
+		return nil, &AdapterError{
+			Code:       string(macaroon.ErrMacaroonMalformed),
+			HTTPStatus: 401,
+			Message:    fmt.Sprintf("malformed macaroon: %v", err),
 		}
 	}
 
@@ -111,9 +138,6 @@ func Verify(macaroonB64 string, registry *trust.Registry, now time.Time) (*macar
 	for _, policy := range candidates {
 		claims, vErr := macaroon.VerifyJSON(raw, policy, now)
 		if vErr == nil {
-			if err := scopeRunIDs(claims); err != nil {
-				return nil, err
-			}
 			return claims, nil
 		}
 		var ve *macaroon.VerifyError

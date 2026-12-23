@@ -21,9 +21,12 @@ require (
 	// go-sqlite3 (internal/stats) is under the same rule: the version
 	// bifrost-http links (framework/go.mod), bumped in lockstep.
 	github.com/mattn/go-sqlite3 v1.14.32
+	// A copy in this repo: third_party/baklava/README.md.
+	github.com/stakwork/baklava/go v0.0.0
 )
 
 require (
+	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic v1.15.3-0.20260730064818-2a36d6da63e2 // indirect
 	github.com/bytedance/sonic/loader v0.5.2 // indirect
@@ -59,3 +62,5 @@ require (
 // rejects a plugin built against different mcp-go sources than the host.
 // Bump in lockstep with BIFROST_VERSION.
 replace github.com/mark3labs/mcp-go => github.com/maximhq/mcp-go v0.0.0-20261102181017-b7da3bc145a1
+
+replace github.com/stakwork/baklava/go => ./third_party/baklava/go

@@ -2,6 +2,9 @@ package auth
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/stakwork/mothership/internal/env"
@@ -67,6 +70,14 @@ type Config struct {
 	// budgets flag.
 	EnforceBudgetsSource string `json:"-"`
 
+	// Tokens is which permission formats the gateway takes. The zero
+	// value is v2 only. Env override: BIFROST_PLUGIN_TOKENS.
+	Tokens Tokens `json:"tokens"`
+
+	// TokensSource mirrors EnforceMacaroonsSource, and is "config-invalid"
+	// for a value in the config block that is none of the three.
+	TokensSource string `json:"-"`
+
 	// AgentBudgets is the per-agent windowed spend cap declared
 	// in plugin.yaml. Phase 6's PreLLMHook reads these to gate
 	// inference; phase 8's dashboard reads them to render the
@@ -86,6 +97,41 @@ type Config struct {
 	// is visible in the daily logs.db reconciliation rather than
 	// silently guessed at.
 	ModelPricing map[string]ModelPrice `json:"model_pricing"`
+}
+
+// Tokens is a choice of token formats: TokensV2, TokensBoth or
+// TokensBaklava. "" is TokensV2.
+type Tokens string
+
+const (
+	TokensV2      Tokens = "v2"
+	TokensBoth    Tokens = "both"
+	TokensBaklava Tokens = "baklava"
+)
+
+// The two formats, as GET /_plugin/trust/status lists them.
+const (
+	FormatV2      = "v2"
+	FormatBaklava = "baklava"
+)
+
+// Formats lists what t lets in.
+func (t Tokens) Formats() []string {
+	switch t {
+	case TokensBoth:
+		return []string{FormatV2, FormatBaklava}
+	case TokensBaklava:
+		return []string{FormatBaklava}
+	}
+	return []string{FormatV2}
+}
+
+func parseTokens(s string) (Tokens, error) {
+	switch t := Tokens(strings.ToLower(strings.TrimSpace(s))); t {
+	case TokensV2, TokensBoth, TokensBaklava:
+		return t, nil
+	}
+	return "", fmt.Errorf("%q: want v2, both or baklava", s)
 }
 
 // AgentBudget is one row in `agent_budgets`. Window uses the Bifrost
@@ -126,6 +172,7 @@ type ModelPrice struct {
 type pluginConfigEnvelope struct {
 	EnforceMacaroons *bool                  `json:"enforce_macaroons"`
 	EnforceBudgets   *bool                  `json:"enforce_budgets"`
+	Tokens           string                 `json:"tokens"`
 	AgentBudgets     map[string]AgentBudget `json:"agent_budgets"`
 	ModelPricing     map[string]ModelPrice  `json:"model_pricing"`
 }
@@ -192,7 +239,10 @@ func (c Config) BudgetsEnforced() bool {
 }
 
 func parseConfig(raw any) (Config, error) {
-	cfg := Config{EnforceMacaroonsSource: "default", EnforceBudgetsSource: "default"}
+	cfg := Config{
+		EnforceMacaroonsSource: "default", EnforceBudgetsSource: "default",
+		Tokens: TokensV2, TokensSource: "default",
+	}
 	if raw != nil {
 		// Round-trip through JSON so we accept whatever map shape
 		// Bifrost decoded the block into. No reflection on field names.
@@ -214,6 +264,7 @@ func parseConfig(raw any) (Config, error) {
 			cfg.EnforceBudgets = *envelope.EnforceBudgets
 			cfg.EnforceBudgetsSource = "config"
 		}
+		setTokens(envelope.Tokens, "config", &cfg)
 	}
 	// Env overrides win over the config block. A value we can't
 	// parse keeps the plugin alive on the config value (see Init for
@@ -221,6 +272,8 @@ func parseConfig(raw any) (Config, error) {
 	// ERROR line here and "source=env-invalid" on the boot line.
 	applyEnvOverride("enforce_macaroons", env.EnforceMacaroonsValue, &cfg.EnforceMacaroons, &cfg.EnforceMacaroonsSource)
 	applyEnvOverride("enforce_budgets", env.EnforceBudgetsValue, &cfg.EnforceBudgets, &cfg.EnforceBudgetsSource)
+
+	setTokens(os.Getenv(env.Tokens), "env", &cfg)
 
 	if cfg.EnforceBudgets && !cfg.EnforceMacaroons {
 		pluginlog.Warnf("auth: enforce_budgets=true has no effect while enforce_macaroons=false — cap walk stays in shadow")
@@ -240,4 +293,19 @@ func applyEnvOverride(name string, read func() (bool, bool, error), dst *bool, s
 		*dst = v
 		*source = "env"
 	}
+}
+
+// setTokens layers one place's choice of formats over what cfg has. As with
+// the flags, a typo is an ERROR and not fatal, and what was there stands.
+func setTokens(raw, source string, cfg *Config) {
+	if strings.TrimSpace(raw) == "" {
+		return
+	}
+	t, err := parseTokens(raw)
+	if err != nil {
+		pluginlog.Errf("auth: tokens from %s: %v — ignored; %s from %s stands", source, err, cfg.Tokens, cfg.TokensSource)
+		cfg.TokensSource = source + "-invalid"
+		return
+	}
+	cfg.Tokens, cfg.TokensSource = t, source
 }

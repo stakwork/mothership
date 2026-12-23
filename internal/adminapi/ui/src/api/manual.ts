@@ -66,7 +66,7 @@ export interface TrustOrg {
   grace_until?: string;
 }
 
-// Trust-registry status — mirrors internal/trust.StatusResponse.
+// Trust-registry status — mirrors trustStatus in adminapi/trust.go.
 // The Provenance card on RunDetail uses `realm_id` to show the
 // swarm's self-identity ("this run was processed by swarm w1"),
 // since phase 11 dropped the per-row realm-id metadata column.
@@ -78,6 +78,8 @@ export interface TrustStatus {
   last_modified: string;
   /** Set on multi-swarm deployments; absent / empty on single-swarm. */
   realm_id?: string;
+  /** The token formats the gateway takes. */
+  tokens: ("v2" | "baklava")[];
 }
 
 // ─── Bifrost pass-through shapes (json.RawMessage on the Go side) ───

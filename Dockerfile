@@ -134,6 +134,8 @@ COPY internal/ ./internal/
 # it, `go mod tidy` falls back to fetching the package from GOPROXY
 # (which only has tagged releases of the parent module) and fails.
 COPY auth/go/ ./auth/go/
+# Baklava, a copy go.mod points at (third_party/baklava/README.md).
+COPY third_party/baklava/go/ ./third_party/baklava/go/
 # Drop the compiled UI in place BEFORE `go build` so the
 # `//go:embed all:ui/dist` directive in
 # internal/adminapi/ui.go finds the real bundle, not the
