@@ -39,9 +39,11 @@ code, Redis and the dashboard:
 
 A missing term is no limit, as in v2. Expiry is Baklava's own `until`.
 
-Every name (ids, agents, realms) is 1 to 256 printable ASCII characters, no
-space and no `/`: what the kill and revoke routes can take back, and nothing
-that passes for another field in a log. v2 lets anything through.
+Every id and agent is 1 to 256 printable ASCII characters, no space and no
+`/`: what the kill and revoke routes can take back, and nothing that passes
+for another field in a log. v2 lets anything through, and strut has a few run
+ids with a `/`: it percent-encodes those in a Baklava layer. (Baklava itself
+keeps a realm's name to letters, digits and `_.:/-`.)
 
 There is no term for models: v2 has none. Which models a person may use is on
 their virtual key.
