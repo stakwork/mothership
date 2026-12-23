@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	baklava "github.com/stakwork/baklava/go"
 )
 
 // SchemaVersion is the on-disk schema version. Bump on
@@ -214,7 +215,12 @@ func decodePubkey(s string) ([]byte, error) {
 		return nil, fmt.Errorf("not hex: %w", err)
 	}
 	if len(raw) == 32 {
-		return raw, nil // Ed25519
+		// Not only a point: for one of small order, such as all zeros,
+		// anybody can make a signature.
+		if _, err := baklava.ParsePublicKey(baklava.Ed25519, s); err != nil {
+			return nil, fmt.Errorf("not a good Ed25519 key: %w", err)
+		}
+		return raw, nil
 	}
 	if len(raw) != 33 {
 		return nil, fmt.Errorf("must be a 33-byte compressed secp256k1 or 32-byte Ed25519 key, got %d bytes", len(raw))

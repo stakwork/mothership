@@ -75,11 +75,9 @@ func RevokeNonce(ctx context.Context, nonce string, ttl time.Duration) error {
 	return rdb.Set(octx, redisclient.Key(revokePrefix+nonce), "1", ttl).Err()
 }
 
-// RevocationTTL computes the tombstone TTL for a nonce whose layer
-// expires at `layerExp` — the same clamp(exp-now+1h, 1h, 7d) formula
-// the accumulators use, so a revoke outlives the macaroon by the
-// grace hour and never lingers past the 7d ceiling. Exported for the
-// adminapi revoke handler.
+// RevocationTTL is how long the tombstone of a nonce lasts whose layer
+// ends at layerExp: an hour longer than the layer (runKeyTTL). Exported
+// for the adminapi revoke handler.
 func RevocationTTL(layerExp, now time.Time) time.Duration {
 	return runKeyTTL(layerExp, now)
 }

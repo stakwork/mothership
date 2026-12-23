@@ -1,0 +1,21 @@
+{
+  "name": "mothership-baklava-tokens",
+  "private": true,
+  "description": "The gateway's Baklava tokens: what they say, and samples that Go and TypeScript both check",
+  "type": "module",
+  "scripts": {
+    "samples": "node make-samples.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@noble/curves": "2.5.1",
+    "@noble/hashes": "2.5.1",
+    "@stakwork/baklava": "file:../../third_party/baklava/stakwork-baklava-0.1.0.tgz",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=24.2"
+  }
+}

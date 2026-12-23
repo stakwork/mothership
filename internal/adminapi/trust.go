@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/stakwork/mothership/internal/auth"
 	"github.com/stakwork/mothership/internal/pluginlog"
 	"github.com/stakwork/mothership/internal/trust"
 )
@@ -38,15 +39,21 @@ type trustHandlers struct {
 
 func newTrustHandlers(r *trust.Registry) *trustHandlers { return &trustHandlers{reg: r} }
 
-// status implements GET /_plugin/trust/status. The body shape comes
-// straight from trust.StatusResponse so the wire surface is owned by
-// the trust package, not adminapi.
+// trustStatus is the registry's own status, and which token formats this
+// gateway takes ("v2", "baklava"): whoever mints asks here first. A gateway
+// that does not say takes v2.
+type trustStatus struct {
+	trust.StatusResponse
+	Tokens []string `json:"tokens"`
+}
+
+// status implements GET /_plugin/trust/status.
 func (h *trustHandlers) status(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.reg.Status())
+	writeJSON(w, http.StatusOK, trustStatus{h.reg.Status(), auth.GetConfig().Tokens.Formats()})
 }
 
 // upsert implements POST /_plugin/trust. Idempotent on the

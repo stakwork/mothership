@@ -96,6 +96,12 @@ const (
 	// macaroon.
 	EnforceBudgets = "BIFROST_PLUGIN_ENFORCE_BUDGETS"
 
+	// Tokens overrides the plugin config block's `tokens`: which
+	// permission formats the gateway takes, `v2`, `both` or `baklava`
+	// (plans/phases/phase-14-baklava.md). Same handling of an empty or
+	// unknown value as EnforceMacaroons.
+	Tokens = "BIFROST_PLUGIN_TOKENS"
+
 	// RedisURL is the connection string for the macaroon-enforcement
 	// Redis. In sphinx-swarm this points at the shared redis.sphinx
 	// instance; in docker-compose it points at the sidecar `redis`

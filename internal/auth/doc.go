@@ -21,7 +21,7 @@
 //     and realm cap for every block (block 0 is the person's grant),
 //     agent bucket (402s;
 //     gated by enforce_budgets)
-//   - ttl.go          clamp(exp-now+1h, 1h, 7d) shared by revocation + accumulators
+//   - ttl.go          exp-now+1h, shared by revocation + accumulators
 //   - enforcement.go  Evaluate() + ApplyToLLMPre() — hook glue
 //   - accumulator.go  ApplyToLLMPost() — phase-6 PostLLMHook pipeline:
 //     cost:run / steps:run per chain layer (block 0 included),

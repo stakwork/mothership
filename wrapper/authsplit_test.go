@@ -79,6 +79,13 @@ func TestSplitVKMacaroon(t *testing.T) {
 			wantOK:  true,
 		},
 		{
+			name:    "a Baklava token",
+			input:   "sk-bf-abc123.bklv1_eyJncmFudCI6e319",
+			wantVK:  "sk-bf-abc123",
+			wantMac: "bklv1_eyJncmFudCI6e319",
+			wantOK:  true,
+		},
+		{
 			// JWTs / OAuth bearer tokens have dots but the left side
 			// doesn't match the VK pattern. This is the critical
 			// passthrough case that protects every non-Bifrost

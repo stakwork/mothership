@@ -132,8 +132,8 @@ func TestAccumulate_GrantIsALayer(t *testing.T) {
 	if got := mr.HGet("bifrost:cost:run:ua_grant", "total"); got != "0.25" {
 		t.Errorf("cost:run:ua_grant = %q, want 0.25", got)
 	}
-	// A month out → clamped to the 7d ceiling.
-	if got, want := mr.TTL("bifrost:cost:run:ua_grant"), 7*24*time.Hour; got != want {
+	// A month out, and kept that long: its cap must not start over.
+	if got, want := mr.TTL("bifrost:cost:run:ua_grant"), 30*24*time.Hour+23*time.Hour+55*time.Minute; got != want {
 		t.Errorf("cost:run:ua_grant TTL = %s, want %s", got, want)
 	}
 	if got := hgetall(mr, "bifrost:meta:run:r_1")["parent"]; got != "ua_grant" {
@@ -143,6 +143,22 @@ func TestAccumulate_GrantIsALayer(t *testing.T) {
 		if len(k) >= len("bifrost:cost:ua:") && k[:len("bifrost:cost:ua:")] == "bifrost:cost:ua:" {
 			t.Fatalf("v1 key written: %s", k)
 		}
+	}
+}
+
+// A layer that says it lasts longer than the one it stands on does not:
+// a holder cannot fill Redis with counters that outlive the org's grant.
+func TestAccumulate_CounterEndsWithTheLayerBelow(t *testing.T) {
+	mr := newMiniRedis(t)
+	claims := chainClaims(
+		[]string{"ua_grant", "r_1"},
+		[]string{"2026-05-14T12:05:00Z", "9999-01-01T00:00:00Z"},
+	)
+	if err := accumulate(context.Background(), claims, 0.25, nil, testNow()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := mr.TTL("bifrost:cost:run:r_1"), 3*time.Hour; got != want {
+		t.Errorf("cost:run:r_1 TTL = %s, want %s", got, want)
 	}
 }
 

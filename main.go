@@ -105,9 +105,10 @@ func Init(config any) error {
 	}
 	auth.SetTrustRegistry(reg)
 	authCfg := auth.GetConfig()
-	pluginlog.Logf("auth: macaroon adapter wired enforce=%t source=%s enforce_budgets=%t source=%s (effective=%t)",
+	pluginlog.Logf("auth: macaroon adapter wired enforce=%t source=%s enforce_budgets=%t source=%s (effective=%t) tokens=%s source=%s",
 		authCfg.EnforceMacaroons, authCfg.EnforceMacaroonsSource,
-		authCfg.EnforceBudgets, authCfg.EnforceBudgetsSource, authCfg.BudgetsEnforced())
+		authCfg.EnforceBudgets, authCfg.EnforceBudgetsSource, authCfg.BudgetsEnforced(),
+		authCfg.Tokens, authCfg.TokensSource)
 
 	// Model-price catalog for the phase-6 accumulator: loads the
 	// persisted datasheet, then fetches bifrost's published sheet in
