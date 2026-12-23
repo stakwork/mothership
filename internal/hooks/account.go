@@ -21,7 +21,7 @@ import (
 //     phase-12 transparency log.
 //
 // status is tlog.StatusOK or tlog.StatusError; an errored call counts
-// as a request with an error and no cost.
+// as a request with an error, and costs what the provider billed for it.
 func account(ctx *schemas.BifrostContext, call callUsage, costUSD float64, status string) {
 	failed := status == tlog.StatusError
 	stats.Record(statsEvent(ctx, call, costUSD, failed))
@@ -70,10 +70,15 @@ func statsEvent(ctx *schemas.BifrostContext, call callUsage, costUSD float64, fa
 
 // errorCallUsage names the provider and model an errored call was sent
 // to, from the error's routing info, so it lands beside that model's
-// successful calls in the rollups.
+// successful calls in the rollups. Its usage is what Bifrost says the
+// provider had processed when the call failed or was cancelled
+// (reported, or estimated from the chunks received), if anything.
 func errorCallUsage(call callUsage, ef *schemas.BifrostErrorExtraFields) callUsage {
 	if ef == nil {
 		return call
+	}
+	if call.usage == nil {
+		call.usage = ef.BilledUsage
 	}
 	if call.provider == "" {
 		call.provider = string(ef.RoutingInfo.Provider)

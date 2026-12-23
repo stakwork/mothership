@@ -11,10 +11,13 @@
 > Responses (the Anthropic-native `/anthropic/v1/messages`
 > integration routes as `RequestType = "responses"` in core v1.6, so
 > Claude calls made with the Anthropic SDK arrive with `ChatResponse`
-> nil). Streaming requests account on the final usage-bearing chunk
-> in `hooks/stream_chunk.go` — for Responses streams that is the
+> nil). Embeddings, audio, images, rerank and the other billable
+> shapes count too (`hooks/media_usage.go`). Streaming requests
+> account on their last chunk in `hooks/llm_posthook.go`, whether or
+> not the client is still reading — for Responses streams that is the
 > terminal `response.completed` event, never `response.created`,
-> which only carries `message_start`'s input usage;
+> which only carries `message_start`'s input usage.
+> `hooks/stream_chunk.go` accounts a stream the post hook did not;
 > `pluginctx.MarkAccounted` guards double-counting. Bucket keys come from `gateway/internal/duration`
 > (shared with the adminapi budget endpoint, so reader and writer
 > can't drift). Cost source: provider-computed `Usage.Cost` when
@@ -244,8 +247,8 @@ precision; Redis `HINCRBYFLOAT` handles this natively).
   in the macaroon chain (leaf + every ancestor).
 - **Read by:** PreLLMHook on each call, compared against
   `effective_caveats.max_cost_usd` from the verified macaroon.
-- **TTL:** `max(macaroon.exp - now + 1h, 1h)`, capped at 7d. See
-  "TTL policy" below.
+- **TTL:** as long as the layer can be used, plus 1h. See "TTL
+  policy" below.
 
 ### `cost:ua:<ua_nonce>`
 
@@ -269,8 +272,7 @@ UA's bucket TTLs out naturally.
 - **Read by:** PreLLMHook on each call, only when budget is set.
   Single `HGET cost:ua:<ua.nonce> total` added to the existing
   cap-walk pipeline. Compared against `claims.UABudget.MaxTotalUSD`.
-- **TTL:** `clamp(ua.exp - now + 1h, 1h, 7d)`. Same formula as
-  `cost:run`, but the lifetime axis is the UA's expiry (the
+- **TTL:** `max(ua.exp - now, 0) + 1h`. Same formula as `cost:run`, but the lifetime axis is the UA's expiry (the
   delegation envelope) rather than the invocation's. This keeps the
   bucket alive across many short invocations under a long-lived UA.
 
@@ -456,30 +458,21 @@ with a macaroon-aware policy.
 **For `cost:run`, `steps:run`, `tools:run` (per-run keys):**
 
 ```
-TTL = clamp(macaroon.exp - now + 1h, 1h, 7d)
+TTL = max(exp - now, 0) + 1h
 ```
 
 Where:
+- `exp` is the layer's own, or that of a layer it stands on when that
+  one ends sooner: the counter is of no use once any of them has ended.
 - The +1h grace ensures a final PostHook firing right at exp doesn't
-  race with TTL eviction.
-- The 1h floor handles edge cases where the macaroon is already
-  near or past expiry when the call comes in (the verifier rejects
-  the call anyway, but we want the bookkeeping window to be sensible
-  if the call somehow lands).
-- The 7d ceiling bounds Redis memory growth for any macaroon issued
-  with an absurdly long exp. A 30-day invocation would have a 7d
-  cost-tracking window, after which a fresh write resets the
-  accumulator. The macaroon itself remains valid until its real
-  exp; the plugin will lose visibility into spend that happened
-  more than 7d before the current call, but practically: an
-  invocation spending continuously for 7d has either hit its cap or
-  is being abused, and a 7d ceiling forces a refresh of the macaroon
-  in either case.
+  race with TTL eviction, and is the floor when the macaroon is
+  already past expiry.
+- There is no 7d ceiling (there was one at first). A delegation can
+  last 60 days, and its counters and revocation must last as long. The
+  org's own layer bounds Redis memory growth. The code caps a TTL at
+  ten years only to keep an absurd `exp` from overflowing.
 
-The TTL is **refreshed on every write** via `EXPIRE` (or by using
-`HSET … EX`). So an actively-spending run keeps its keys alive past
-the nominal TTL for its full lifetime, capped at the 7d ceiling
-from the most recent write.
+The TTL is **refreshed on every write** via `EXPIRE`.
 
 **For `cost:agent` (per-agent windowed keys):** TTL is 2× the window
 duration, as specified in the schema. Doesn't depend on macaroon
@@ -487,7 +480,9 @@ lifetime — the bucket exists for the configured window regardless
 of which runs touched it.
 
 **For `revoke:<nonce>`:** TTL = the exp of the layer whose nonce is
-revoked. Hardcoded in Hive's revoke endpoint when it writes.
+revoked, plus 1h; ten years when the revoke call names no exp. A
+user's cutoff (`revoke_user_before:<user_id>`) and its index
+(`revoke_users`) never expire.
 
 **For `kill:<run_id>` and `kill:agent:<name>`:** Fixed TTLs (1h and
 24h respectively). These are hot operational state; if you need a
@@ -609,11 +604,12 @@ PostLLMHook(ctx, resp) → none:
   1. EXTRACT COST AND OUTCOME from resp.Usage / resp.Cost.
      - For streams, this is the cost from the final chunk's
        accumulator.
-     - If the call errored before billable usage, cost = 0 but step
-       still increments.
+     - If the call errored or was cancelled, this is the cost of the
+       usage Bifrost reports as billed, often 0; step still increments.
+     - Each retry and each fallback is a call of its own.
 
   2. COMPUTE TTL for per-run keys:
-     ttl = clamp(claims.effective_caveats.exp - now + 1h, 1h, 7d)
+     ttl = max(exp - now, 0) + 1h   // per layer, see "TTL policy"
 
    3. PIPELINE 1 — ACCUMULATOR WRITES (one Redis round-trip)
       Build a pipeline issuing, for each run_id in
@@ -625,7 +621,7 @@ PostLLMHook(ctx, resp) → none:
       If ctx.UABudget.MaxTotalUSD > 0:
         - HINCRBYFLOAT bifrost:cost:ua:<ctx.UANonce>  total <cost>
         - EXPIRE       bifrost:cost:ua:<ctx.UANonce>  <ua_ttl>
-        // ua_ttl = clamp(ua.exp - now + 1h, 1h, 7d)
+        // ua_ttl = max(ua.exp - now, 0) + 1h
       If agent budget configured:
         - HINCRBYFLOAT bifrost:cost:agent:<ctx.LeafAgent>:<ctx.AgentBucketKey>  total <cost>
         - EXPIRE       bifrost:cost:agent:<ctx.LeafAgent>:<ctx.AgentBucketKey>  <agent_ttl>
@@ -705,6 +701,12 @@ mistakes "spend $4.50 over the $200 cap" for a bug.
   partially-updated state, and the auth correctness invariant (no
   unverified call passes) is preserved throughout.
 
+An outage at startup is the same outage: the plugin keeps its client,
+which reconnects by itself, and refuses until Redis answers. Only an
+unset `BIFROST_PLUGIN_REDIS_URL` turns the Redis checks off
+(observability mode). A URL that does not parse is an outage that does
+not end.
+
 This matches v2 §602 ("Auth-correctness wins over availability")
 and is the only sane posture for a security-sensitive enforcement
 layer.
@@ -760,8 +762,7 @@ the time PostHook fires. Two questions:
   and spent money. The accumulator must reflect reality regardless
   of whether the macaroon is still alive.
 - **What TTL should the write get?** The same formula:
-  `clamp(macaroon.exp - now + 1h, 1h, 7d)`. Since `now > exp`, the
-  computed value is `< 1h`, so the clamp floor of 1h applies. The
+  `max(exp - now, 0) + 1h`. Since `now > exp`, that is 1h. The
   key TTL is 1h after the write, which is enough for any straggler
   state inspection to read it.
 
@@ -980,7 +981,7 @@ roughly an order of magnitude above expected steady-state load.
 - [ ] `redis.go`: pipeline helpers — `revokeAndKillPipeline`,
       `costAndStepsPipeline`, `toolsPipeline`, `accumulatorPipeline`
 - [ ] `ttl.go`: `runKeyTTL(macaroonExp time.Time) time.Duration`
-      implementing clamp(exp-now+1h, 1h, 7d)
+      implementing max(exp-now, 0) + 1h
 - [ ] `enforcement.go`: PreLLMHook + PostLLMHook implementations
       against the verified Claims
 - [ ] `admin.go`: state-query and mutation primitives (`RunState`,

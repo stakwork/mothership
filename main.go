@@ -52,9 +52,9 @@ const PluginName = "stakgraph-gateway"
 //  3. adminapi.SetTrustRegistry — hands the registry to the admin
 //     HTTP server so /_plugin/trust/* routes can register.
 //  4. redisclient.Init — opens the macaroon-enforcement Redis
-//     connection (DBSIZE smoke test logs the size on success). Only
-//     a malformed URL is fatal; an unreachable Redis logs a warning
-//     and falls back to observability mode. See
+//     connection (DBSIZE smoke test logs the size on success).
+//     Never fatal: with a URL set, enforcement refuses calls while
+//     Redis does not answer. See
 //     plans/phases/phase-6-plugin-enforcement.md "Namespace".
 //  5. auth.Init + auth.SetTrustRegistry — parses the plugin's
 //     enforce_macaroons flag from the config block (overridable via
@@ -89,17 +89,11 @@ func Init(config any) error {
 	}
 	adminapi.SetTrustRegistry(reg)
 
-	if err := redisclient.Init(); err != nil {
-		// Only malformed URLs reach this branch; an unreachable
-		// Redis is non-fatal (handled inside redisclient.Init).
-		pluginlog.Errf("redis: %v", err)
-		return err
-	}
+	redisclient.Init()
 
 	if err := auth.Init(config); err != nil {
-		// Only malformed config JSON reaches this branch — same
-		// posture as redisclient.Init: a parse error is operator
-		// intent gone wrong, fail fast.
+		// Only malformed config JSON reaches this branch: a parse
+		// error is operator intent gone wrong, fail fast.
 		pluginlog.Errf("auth: %v", err)
 		return err
 	}
@@ -184,11 +178,10 @@ func HTTPTransportPostHook(
 	return hooks.TransportPost(ctx, req, resp)
 }
 
-// HTTPTransportStreamChunkHook fires once per streamed chunk. Cost
-// accounting on streams hooks in here, on the final usage-bearing
-// chunk. (Since v2, PostLLMHook also fires per stream chunk, but with
-// no usage; LLMPost skips stream responses and MarkAccounted keeps the
-// two sites from double-counting.)
+// HTTPTransportStreamChunkHook fires once per chunk written to the
+// client. Since v2, PostLLMHook fires per chunk before it, and accounts
+// the stream on the last one; this accounts a stream it did not.
+// MarkAccounted keeps the two sites from double-counting.
 func HTTPTransportStreamChunkHook(
 	ctx *schemas.BifrostContext,
 	req *schemas.HTTPRequest,

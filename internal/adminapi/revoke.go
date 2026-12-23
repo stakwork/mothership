@@ -33,8 +33,9 @@ import (
 //
 // `exp` is the RFC3339 expiry of the layer whose nonce is being
 // revoked; the tombstone's TTL is derived from it (phase-6: "TTL =
-// layer.exp"). Omitted ⇒ the 7d ceiling, which is always safe
-// (macaroon layers never outlive it). `before` defaults to now.
+// layer.exp"). Omitted ⇒ ten years, the longest a tombstone is kept:
+// the gateway does not know when the layer ends. `before` defaults to
+// now; a user's cutoff never expires.
 
 const (
 	revokePrefixPath = "/_plugin/revoke/"
@@ -110,8 +111,7 @@ func (h *revokeHandlers) nonce(w http.ResponseWriter, r *http.Request, nonce str
 			}
 		}
 		now := time.Now().UTC()
-		// Default to the ceiling: runKeyTTL clamps anything past 7d.
-		exp := now.Add(365 * 24 * time.Hour)
+		exp := now.AddDate(10, 0, 0) // RevocationTTL's most
 		if body.Exp != "" {
 			t, err := time.Parse(time.RFC3339, body.Exp)
 			if err != nil {

@@ -23,13 +23,18 @@
 // When BIFROST_PLUGIN_REDIS_URL is unset, Init() is a no-op and
 // Client() returns nil. Downstream code MUST treat nil as
 // "observability only — skip Redis-backed enforcement" rather than
-// crash. This matches the phase-5 stance that the trust registry is
-// wired but enforcement is off until phase 4's adapter lands.
+// crash.
+//
+// Only an unset URL means that. With one set, Client() is never nil: a
+// Redis that is away at startup is a Redis error to every caller, as it
+// is later on, until it answers.
 package redisclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -47,8 +52,8 @@ import (
 const KeyPrefix = "bifrost:"
 
 // pingTimeout bounds the startup DBSIZE call. If Redis is reachable
-// at all this is plenty; if it isn't, we'd rather fail-soft into
-// observability mode than block the plugin from coming up.
+// at all this is plenty; if it isn't, the plugin comes up anyway and
+// the client connects when it can.
 const pingTimeout = 2 * time.Second
 
 var (
@@ -56,34 +61,43 @@ var (
 	client *redis.Client
 )
 
-// Init parses BIFROST_PLUGIN_REDIS_URL, opens a client, and issues a
+// errBadURL is what every command returns when the URL does not parse.
+var errBadURL = errors.New(env.RedisURL + " is not a valid redis:// URL")
+
+// Init opens the client BIFROST_PLUGIN_REDIS_URL names and issues a
 // single DBSIZE call as a connectivity smoke test. Logs both the
 // configured URL (with credentials stripped) and the DBSIZE result.
 //
-// Returns nil in two cases:
-//
 //   - Env var unset: observability mode, no client constructed.
-//   - Env var set but ping fails: client is closed and discarded, and
-//     a loud warning is logged. The plugin still starts; downstream
-//     enforcement that needs Redis will fail-closed at the call site
-//     per the phase-6 "Failure modes" contract.
-//
-// Returns a non-nil error only when the URL itself is malformed —
-// that's a config bug that should keep the plugin from coming up so
-// the operator notices.
-func Init() error {
+//   - Ping fails: a loud warning, and the client is kept. go-redis
+//     dials again on the next command, so nothing needs a restart when
+//     Redis comes back. Until then enforcement refuses calls, per the
+//     phase-6 "Failure modes" contract.
+//   - URL malformed: an error in the log, and a client that never
+//     connects. Failing the plugin's Init instead would have
+//     bifrost-http serve without it.
+func Init() {
 	url, ok := env.RedisURLValue()
 	if !ok {
 		pluginlog.Logf("redis: BIFROST_PLUGIN_REDIS_URL unset — running in observability mode (no enforcement)")
-		return nil
+		return
 	}
 
 	opts, err := redis.ParseURL(url)
 	if err != nil {
-		return fmt.Errorf("redis: parse %s: %w", env.RedisURL, err)
+		// err quotes the URL, password included: not for the log.
+		opts = &redis.Options{Dialer: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errBadURL
+		}}
 	}
+	// A command ends when its caller's context does, not after the
+	// client's own 3 s read timeout.
+	opts.ContextTimeoutEnabled = true
 
 	c := redis.NewClient(opts)
+	mu.Lock()
+	client = c
+	mu.Unlock()
 
 	// Smoke test. Doubles as the visible "yes the plugin can reach
 	// redis" signal in docker-compose / swarm logs.
@@ -92,31 +106,21 @@ func Init() error {
 
 	size, err := c.DBSize(ctx).Result()
 	if err != nil {
-		// Fail-soft: log loudly, discard the client, keep going.
-		// The phase-4 adapter will refuse enforcement when client()
-		// is nil, which is the correct posture during a Redis outage.
-		_ = c.Close()
-		pluginlog.Warnf(
-			"redis: connect to %s failed: %v — falling back to observability mode",
+		pluginlog.Errf(
+			"redis: connect to %s failed: %v — enforcement refuses calls until it answers",
 			redactURL(url), err,
 		)
-		return nil
+		return
 	}
 
 	pluginlog.Logf(
 		"redis: connected url=%s db=%d dbsize=%d prefix=%s",
 		redactURL(url), opts.DB, size, KeyPrefix,
 	)
-
-	mu.Lock()
-	client = c
-	mu.Unlock()
-	return nil
 }
 
-// Client returns the initialised Redis client, or nil if Init() ran
-// in observability mode (env unset) or fell back from a failed ping.
-// Callers MUST nil-check; see package doc.
+// Client returns the Redis client, or nil in observability mode (env
+// unset). Callers MUST nil-check; see package doc.
 func Client() *redis.Client {
 	mu.RLock()
 	defer mu.RUnlock()

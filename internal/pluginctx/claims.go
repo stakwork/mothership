@@ -81,17 +81,22 @@ func LeafAgent(ctx *schemas.BifrostContext) string {
 	return ""
 }
 
-// MarkAccounted claims this request's single phase-6 accounting
-// slot. Returns true exactly once per request; false on every later
-// call. Guards against double-counting when more than one hook site
-// could plausibly account the same call — PostLLMHook vs the
+// MarkAccounted claims the phase-6 accounting slot of the provider
+// attempt in progress. Returns true exactly once per attempt; false on
+// every later call. Guards against double-counting when more than one
+// hook site could plausibly account the same call — PostLLMHook vs the
 // final stream chunk, an error surfaced in both, or a provider that
-// emits usage on more than one chunk. Hooks for one request run
-// sequentially, so a plain read-then-write is race-free here.
+// emits usage on more than one chunk.
+//
+// One request can make several attempts on one context, each billed by
+// its provider. Bifrost numbers the retries against a provider; a
+// fallback starts again at 0, after PreLLMHook (ClearAccounted).
 func MarkAccounted(ctx *schemas.BifrostContext) bool {
-	if v, ok := ctx.Value(keyAccounted).(bool); ok && v {
-		return false
-	}
-	ctx.SetValue(keyAccounted, true)
-	return true
+	retry, _ := ctx.Value(schemas.BifrostContextKeyNumberOfRetries).(int)
+	return ctx.GetAndSetValue(keyAccounted, retry) != any(retry)
 }
+
+// ClearAccounted opens a new accounting slot. PreLLMHook calls it: it
+// runs for the first provider, each fallback and each turn of an MCP
+// agent loop.
+func ClearAccounted(ctx *schemas.BifrostContext) { ctx.ClearValue(keyAccounted) }

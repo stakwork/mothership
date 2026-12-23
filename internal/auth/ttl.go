@@ -4,38 +4,25 @@ import (
 	"time"
 )
 
-// runKeyTTL implements phase-6's clamp(macaroon.exp - now + 1h, 1h, 7d)
-// formula for the per-run Redis keys (cost:run, steps:run, tools:run,
-// meta:run), block 0's grant included. See
-// plans/phases/phase-6-plugin-enforcement.md "TTL policy".
+// maxKeyTTL is the longest anything about a token is kept.
+const maxKeyTTL = 10 * 365 * 24 * time.Hour
+
+// runKeyTTL is how long Redis keeps what it knows about a token that
+// ends at exp: a run's counters (cost:run, steps:run, meta:run) and a
+// revoked nonce. Both last as long as the token can be used: the time
+// left plus an hour, and at least an hour:
 //
-//   - The +1h grace ensures a PostHook firing right at exp doesn't
+//   - The hour after ensures a PostHook firing right at exp doesn't
 //     race TTL eviction with the next reader.
-//   - The 1h floor handles macaroons that are already near or past
-//     expiry when the call lands (the verifier rejects, but if
-//     somehow the call goes through anyway we still want sane TTLs
-//     on the bookkeeping keys).
-//   - The 7d ceiling bounds Redis memory growth for absurdly-long
-//     exp values; an actively-spending run keeps its keys alive past
-//     this via EXPIRE on every write.
+//   - The hour's floor handles tokens already near or past expiry when
+//     the call lands.
 //
-// Phase 4 only uses this for revocation tombstone TTLs today; the
-// per-run/per-UA accumulators land in phase 6. Kept here so the
-// formula has one home.
-func runKeyTTL(macaroonExp, now time.Time) time.Duration {
-	const (
-		floor   = 1 * time.Hour
-		ceiling = 7 * 24 * time.Hour
-		grace   = 1 * time.Hour
-	)
-	d := macaroonExp.Sub(now) + grace
-	if d < floor {
-		return floor
-	}
-	if d > ceiling {
-		return ceiling
-	}
-	return d
+// What bounds Redis's memory is block 0's exp, which only the org can
+// sign (see accumulate). maxKeyTTL is there for an exp so far off that
+// the sum would overflow.
+func runKeyTTL(exp, now time.Time) time.Duration {
+	const grace = 1 * time.Hour
+	return min(max(exp.Sub(now), 0), maxKeyTTL-grace) + grace
 }
 
 // parseRFC3339 is a tiny convenience that returns the zero time on

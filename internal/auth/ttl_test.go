@@ -16,8 +16,8 @@ func TestRunKeyTTL_Clamps(t *testing.T) {
 		{"nominal_30m_plus_grace", now.Add(30 * time.Minute), 90 * time.Minute},
 		{"nominal_2h", now.Add(2 * time.Hour), 3 * time.Hour},
 		{"long_lived_session_8h", now.Add(8 * time.Hour), 9 * time.Hour},
-		{"way_over_uses_ceiling", now.Add(30 * 24 * time.Hour), 7 * 24 * time.Hour},
-		{"exactly_at_ceiling", now.Add(7*24*time.Hour - 1*time.Hour), 7 * 24 * time.Hour},
+		{"delegation_60d", now.Add(60 * 24 * time.Hour), 60*24*time.Hour + time.Hour},
+		{"absurd_does_not_overflow", time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), maxKeyTTL},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

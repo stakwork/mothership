@@ -43,8 +43,8 @@ const (
 )
 
 // runsUserTTL is the per-user run index's key expiry, refreshed on
-// every write. Matches the 7d ceiling on the per-run keys: after a
-// week of silence there is no run state left to point at anyway.
+// every write: it is there to show what is in flight, and after a week
+// of silence nothing is.
 const runsUserTTL = 7 * 24 * time.Hour
 
 // toolHistoryLen is the tool-loop detection window: tools:run keeps
@@ -135,9 +135,10 @@ func accumulate(
 	pipe := rdb.Pipeline()
 
 	// Per-run accumulators: every distinct run_id in the chain,
-	// outermost first. Each layer's keys get that layer's own TTL
-	// axis (clamp(layer.exp - now + 1h, 1h, 7d)) — an ancestor's
-	// accumulator must outlive the short-lived leaf that wrote it.
+	// outermost first. Each layer's keys last as long as that layer
+	// can be used (runKeyTTL) — an ancestor's accumulator must outlive
+	// the short-lived leaf that wrote it. A layer ends with the ones it
+	// stands on, so none can ask for longer than block 0, the org's.
 	// TTL refreshes on every write, so an actively-spending run
 	// keeps its keys alive for its whole lifetime. A write never
 	// shortens it (keepAlive): a block that names another run of the
@@ -153,8 +154,12 @@ func accumulate(
 	layers := chainLayers(claims)
 	leafTTL := runKeyTTL(parseRFC3339(claims.Exp), now)
 	parent := ""
+	var end time.Time
 	for i, layer := range layers {
-		ttl := runKeyTTL(parseRFC3339(layer.Exp), now)
+		if exp := parseRFC3339(layer.Exp); i == 0 || exp.Before(end) {
+			end = exp
+		}
+		ttl := runKeyTTL(end, now)
 		costKey := redisclient.Key(costRunPrefix + layer.RunID)
 		stepsKey := redisclient.Key(stepsRunPrefix + layer.RunID)
 		metaKey := redisclient.Key(metaRunPrefix + layer.RunID)

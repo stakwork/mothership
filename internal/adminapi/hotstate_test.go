@@ -286,7 +286,7 @@ func TestRevokeNonce_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestRevokeNonce_DefaultsToCeiling_And_Validates(t *testing.T) {
+func TestRevokeNonce_DefaultsToTenYears_And_Validates(t *testing.T) {
 	srv, mr := newBudgetTestServer(t, nil)
 	const nonce = "cccc000000000000000000000000cccc"
 
@@ -295,8 +295,16 @@ func TestRevokeNonce_DefaultsToCeiling_And_Validates(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("no body: want 200, got %d", resp.StatusCode)
 	}
-	if ttl := mr.TTL("bifrost:revoke:" + nonce); ttl != 7*24*time.Hour {
-		t.Fatalf("default ttl should be the 7d ceiling, got %v", ttl)
+	if ttl := mr.TTL("bifrost:revoke:" + nonce); ttl != 10*365*24*time.Hour {
+		t.Fatalf("default ttl should be ten years, got %v", ttl)
+	}
+
+	// A delegation lasts 60 days, and so must its revocation.
+	exp := time.Now().Add(60 * 24 * time.Hour)
+	resp = bearerDo(t, srv, http.MethodPost, "/_plugin/revoke/nonce/"+nonce, `{"exp":"`+exp.UTC().Format(time.RFC3339)+`"}`)
+	resp.Body.Close()
+	if ttl := mr.TTL("bifrost:revoke:" + nonce); ttl < 60*24*time.Hour {
+		t.Fatalf("the tombstone lapses after %v, before its 60-day layer", ttl)
 	}
 
 	resp = bearerDo(t, srv, http.MethodPost, "/_plugin/revoke/nonce/not-hex", "")
@@ -329,6 +337,11 @@ func TestRevokeUser_RoundTrip(t *testing.T) {
 	if ur.UserID != "u_bob" || ur.Before != "2026-09-01T00:00:00Z" {
 		t.Fatalf("response: %+v", ur)
 	}
+	for _, key := range []string{"bifrost:revoke_user_before:u_bob", "bifrost:revoke_users"} {
+		if ttl := mr.TTL(key); ttl != 0 {
+			t.Fatalf("%s should never expire, got ttl %v", key, ttl)
+		}
+	}
 	if got, _ := mr.Get("bifrost:revoke_user_before:u_bob"); got != "2026-09-01T00:00:00Z" {
 		t.Fatalf("stored cutoff: %q", got)
 	}
@@ -349,6 +362,23 @@ func TestRevokeUser_RoundTrip(t *testing.T) {
 	}
 	if mr.Exists("bifrost:revoke_user_before:u_bob") {
 		t.Fatal("cutoff not cleared")
+	}
+}
+
+// A revoke that did not land must read as one to send again.
+func TestRevoke_RedisError_Is503(t *testing.T) {
+	srv, mr := newBudgetTestServer(t, nil)
+	mr.SetError("NOAUTH Authentication required.")
+
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPut, "/_plugin/revoke/user/u_1"},
+		{http.MethodPost, "/_plugin/revoke/nonce/cccc000000000000000000000000cccc"},
+	} {
+		resp := bearerDo(t, srv, c.method, c.path, "")
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("%s %s: want 503, got %d", c.method, c.path, resp.StatusCode)
+		}
 	}
 }
 

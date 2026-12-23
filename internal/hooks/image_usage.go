@@ -2,9 +2,6 @@ package hooks
 
 import (
 	"github.com/maximhq/bifrost/core/schemas"
-
-	"github.com/stakwork/mothership/internal/pluginctx"
-	"github.com/stakwork/mothership/internal/pluginlog"
 )
 
 // imageCallUsage is the accounting view of an image generation, edit
@@ -27,7 +24,7 @@ func imageCallUsage(
 		usage:    imageLLMUsage(u),
 		model:    resolvedModel(wireModel, ef),
 		provider: extraFieldsProvider(ef),
-		image:    resp,
+		media:    resp,
 	}
 }
 
@@ -54,41 +51,6 @@ func imageLLMUsage(u *schemas.ImageUsage) *schemas.BifrostLLMUsage {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
 	return usage
-}
-
-// imageCost prices an image call. The per-token tables resolveCost
-// reads (model_pricing, the runtime table, the plugin's copy of the
-// datasheet) know text rates only, so an image call never goes
-// through them. Precedence:
-//
-//  1. The provider's own cost (xAI's grok-imagine-image: $0.02 an
-//     image, reported on every call).
-//  2. Bifrost's model catalog, through ctx.CalculateCost: the same
-//     datasheet the text path prices from, read by the code that
-//     fills the cost column of Bifrost's own logs — text and image
-//     tokens at their own rates (gpt-image-1-mini), else per pixel,
-//     else per image by size and quality (dall-e-3), plus any
-//     pricing override set in Bifrost.
-//  3. $0, with a loud log: an image is never free, and an unpriced
-//     one must show in `docker logs`, not slip past the run's cap.
-func imageCost(ctx *schemas.BifrostContext, call callUsage, dims map[string]string) float64 {
-	if u := call.usage; u != nil && u.Cost != nil && u.Cost.TotalCost > 0 {
-		return u.Cost.TotalCost
-	}
-	if ctx != nil {
-		if cost := ctx.CalculateCost(call.image); cost > 0 {
-			return cost
-		}
-	}
-	tokens := 0
-	if call.usage != nil {
-		tokens = call.usage.TotalTokens
-	}
-	pluginlog.Warnf(
-		"accounting: no price for image call provider=%q model=%q (run_id=%s, %d tokens) — accumulated as $0; the provider reported no cost and Bifrost's model catalog has no image rate for it",
-		call.provider, call.model, dims[pluginctx.DimRunID], tokens,
-	)
-	return 0
 }
 
 // isImageStreamCompleted reports whether an image stream event closes

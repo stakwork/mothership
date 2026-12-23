@@ -166,6 +166,26 @@ func TestLogin_RateLimit(t *testing.T) {
 	}
 }
 
+// While Redis is away nobody can log in and no attempt can be counted,
+// so the answer is the same for every password.
+func TestLogin_RedisAway_SameAnswerForAnyPassword(t *testing.T) {
+	srv, client := newAuthTestServer(t)
+	_ = redisclient.Client().Close()
+
+	for _, pass := range []string{"wrong", "hunter2"} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/_plugin/login", nil)
+		req.Header.Set("Authorization", basicHeader("admin", pass))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("password %q: want 503, got %d", pass, resp.StatusCode)
+		}
+	}
+}
+
 // ─── /_plugin/me + cookie round-trip ──────────────────────────────────
 
 func TestMe_RequiresAuth(t *testing.T) {

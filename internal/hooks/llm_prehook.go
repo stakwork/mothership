@@ -62,6 +62,9 @@ func LLMPre(
 		return req, nil, nil
 	}
 
+	// What follows is a provider attempt of its own to account.
+	pluginctx.ClearAccounted(ctx)
+
 	// Macaroon adapter — verifies + stamps claims + decides shadow
 	// vs enforce. Returns nil short-circuit on pass-through (success
 	// or shadow-mode failure); non-nil short-circuit when
